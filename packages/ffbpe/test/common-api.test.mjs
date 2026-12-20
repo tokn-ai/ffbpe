@@ -8,6 +8,8 @@ import {
   FFBPE,
   PreTokenizer,
   WordCounter,
+  listPatterns,
+  patStr,
   trainBpe,
 } from "../dist/node.js"
 
@@ -18,6 +20,73 @@ test("initialization is idempotent", async () => {
   await FFBPE.init()
 
   assert.deepEqual(new PreTokenizer([]).getWords("hello"), { hello: 1 })
+})
+
+test("listed PAT names resolve to their canonical patterns", () => {
+  const patterns = listPatterns()
+  assert.equal(patterns["xai-org/grok-2"], "qwen2")
+  assert.equal(patterns["zai-org/GLM-5.3"], "llama3")
+  for (const [name, family] of Object.entries(patterns)) {
+    assert.equal(patStr(name), patStr(family))
+  }
+  assert.throws(() => patStr("grok-4.7"), /grok-4\.7/)
+})
+
+test("estimated model names require explicit opt-in on every lookup", () => {
+  const options = { experimental: true }
+  const verified = listPatterns()
+  const all = listPatterns(options)
+  assert.equal(verified["claude-legacy"], "gpt2")
+  assert.equal(patStr("claude-2.1"), patStr("gpt2"))
+  assert.equal(all["gpt-6.3-astra"], "o200k")
+  assert.equal(all["claude-sonnet-5-5"], "claude-runs")
+  for (const [name, family] of Object.entries(all)) {
+    if (verified[name]) continue
+    assert.throws(() => patStr(name), /experimental/)
+    assert.equal(patStr(name, options), patStr(family, options))
+  }
+  assert.throws(() => patStr("gpt-6.3-astra", { experimental: "false" }), /experimental/)
+  assert.throws(() => patStr("gpt-6.4-astra", options), /unknown/i)
+  assert.equal(patStr("gpt-6.3-astra", options), patStr("o200k"))
+  assert.deepEqual(listPatterns(), verified)
+})
+
+test("experimental Claude class runs preserve UTF-8 bytes", () => {
+  const pat_str = patStr("claude-opus-5-5", { experimental: true })
+  const pre = new PreTokenizer([], { pat_str })
+  assert.deepEqual(pre.split("中文a１２👍 "), [
+    { kind: "word", text: "中文", start_byte: 0, end_byte: 6 },
+    { kind: "word", text: "a", start_byte: 6, end_byte: 7 },
+    { kind: "word", text: "１２", start_byte: 7, end_byte: 13 },
+    { kind: "word", text: "👍", start_byte: 13, end_byte: 17 },
+    { kind: "word", text: " ", start_byte: 17, end_byte: 18 },
+  ])
+})
+
+test("model aliases preserve published splits and UTF-8 offsets", () => {
+  // Split the raw input before any normalization or byte-level remapping.
+  const input = "It's123中a!\n//e\u0301x"
+  const cases = [
+    ["glm-5.3", ["It", "'s", "123", "中a", "!\n", "//", "e", "\u0301x"]],
+    ["grok-2", ["It", "'s", "1", "2", "3", "中a", "!\n", "//", "e", "\u0301x"]],
+    ["qwen4", ["It", "'s", "1", "2", "3", "中a", "!\n", "//", "e\u0301x"]],
+    ["nemotron-3.5-lightning", ["It", "'s", "1", "2", "3", "中a", "!\n//", "e\u0301x"]],
+    ["kimi-k3.1-pro", ["It's", "123", "中", "a", "!\n", "//", "e\u0301x"]],
+    ["deepseek-v4.1-flash-1214", ["It", "'s", "123", "中", "a", "!\n", "//", "e\u0301x"]],
+    ["minimax-m3.1-flash", ["It's", "123", "中a", "!\n//", "e\u0301x"]],
+    ["mistral-large-4", ["It", "'s", "123", "中a", "!\n//", "e\u0301x"]],
+  ]
+  for (const [name, words] of cases) {
+    const tokenizer = new PreTokenizer([], { pat_str: patStr(name) })
+    let offset = 0
+    const expected = words.map(text => {
+      const start_byte = offset
+      offset += Buffer.byteLength(text)
+      return { kind: "word", text, start_byte, end_byte: offset }
+    })
+    assert.deepEqual(tokenizer.split(input), expected, name)
+  }
+  assert.throws(() => patStr("unknown-model"), /unknown-model/)
 })
 
 test("pretokenizer keeps special tokens indivisible and out of word counts", () => {

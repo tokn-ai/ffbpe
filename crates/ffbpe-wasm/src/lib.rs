@@ -25,6 +25,18 @@ fn js_error(error: impl ToString) -> JsValue {
   js_sys::Error::new(&error.to_string()).into()
 }
 
+#[wasm_bindgen(js_name = patStr)]
+pub fn pat_str(name: &str, experimental: bool) -> Result<String, JsValue> {
+  ffbpe::pretokenizer::pat_str_with_experimental(name, experimental)
+    .map(str::to_owned)
+    .map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = listPatterns)]
+pub fn list_patterns(experimental: bool) -> Result<JsValue, JsValue> {
+  to_js(&ffbpe::pretokenizer::list_patterns_with_experimental(experimental))
+}
+
 fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsValue> {
   value.serialize(&serde_wasm_bindgen::Serializer::json_compatible())
     .map_err(js_error)

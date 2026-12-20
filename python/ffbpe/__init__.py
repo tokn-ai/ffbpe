@@ -1,3 +1,4 @@
+from ._lib import list_patterns, pat_str
 from .trainer import BpeTrainer, FileFormat, Unit
 from .model import BpeModel
 from .training import train_bpe
@@ -35,6 +36,8 @@ __all__ = [
   "encoding_name_for_model",
   "get_encoding",
   "list_encoding_names",
+  "list_patterns",
+  "pat_str",
   "train_bpe",
   "__version__",
 ]

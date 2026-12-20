@@ -15,9 +15,24 @@ const SCAN_PATTERN_LABELS = new Map([
   ['r50k', 'r50k'],
   ['cl100k', 'cl100k'],
   ['o200k', 'o200k'],
+  ['llama3', 'Llama 3 / GLM 5.3'],
+  ['qwen2', 'Qwen 2 / 3 / Grok 2 / MiMo 2.6'],
+  ['qwen3.5', 'Qwen 3.5–4'],
+  ['tekken', 'Tekken / Nemotron 3.5 Lightning'],
+  ['kimi-k2', 'Kimi K2–K3.1 Pro'],
+  ['deepseek-v3', 'DeepSeek V3–V4.1 / Hy4 / Step 5'],
+  ['tekken-v15', 'Mistral Large 4 / NemoChonk'],
+  ['command-a-plus', 'Command A+ / North Mini Code'],
+  ['ernie-5.5-flash-preview', 'ERNIE 5.5 Flash Preview'],
+  ['minicpm5', 'MiniCPM 5'],
+  ['ling-3.2-flash', 'Ling 3.2 Flash / Ring 2.6'],
+  ['space-suffix', 'Gemma 4 literal-space split'],
   ['unknown', 'unknown fallback'],
 ]);
-const SIMD_SCAN_PATTERNS = new Set(['gpt2', 'r50k', 'cl100k', 'o200k']);
+const SIMD_SCAN_PATTERNS = new Set([
+  'gpt2', 'r50k', 'cl100k', 'o200k', 'llama3', 'qwen2', 'qwen3.5', 'tekken', 'kimi-k2',
+  'ling-3.2-flash',
+]);
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -789,7 +804,7 @@ function buildComment({ resultsDir, conclusion, baseSha, headSha, runUrl }) {
     `| Base | ${simdBuildLabel(baseline.pretokenizerSimdScan)} |`,
     `| PR | ${simdBuildLabel(candidate.pretokenizerSimdScan)} |`,
     '',
-    `Median scan time over paired samples (${scanInputSize(candidate.pretokenizerSimdScan.report)}). The optional backend applies to ASCII-led GPT-2, r50k, cl100k, and o200k inputs; Chinese rows are scalar controls.`,
+    `Median scan time over paired samples (${scanInputSize(candidate.pretokenizerSimdScan.report)}). SIMD requires an ASCII first window. Chinese rows are scalar controls.`,
     '',
     '| Pattern / corpus | Base `simd` | PR `simd` | Feature Δ | PR scalar → `simd` |',
     '| --- | ---: | ---: | ---: | ---: |',

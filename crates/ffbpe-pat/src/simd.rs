@@ -38,11 +38,14 @@ pub(super) struct O200kAsciiMasks {
 }
 
 /// PAT families whose ASCII boundaries can be derived from the shared masks.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SimdScheme {
   Gpt2,
   Cl100k,
+  Qwen,
   O200k,
+  Tekken,
+  KimiK2,
 }
 
 #[derive(Clone, Copy)]
@@ -278,17 +281,17 @@ fn token_starts(
       let masks = unsafe { classifier.classify(window.as_ptr()) }?;
       Some(gpt2_token_starts(window, masks))
     }
-    SimdScheme::Cl100k => {
+    SimdScheme::Cl100k | SimdScheme::Qwen => {
       // SAFETY: `window` supplies 64 readable bytes and `classifier` has the
       // necessary CPU feature check.
       let masks = unsafe { classifier.classify(window.as_ptr()) }?;
-      Some(cl100k_token_starts(window, masks))
+      Some(cl100k_token_starts(window, masks, scheme))
     }
-    SimdScheme::O200k => {
+    SimdScheme::O200k | SimdScheme::Tekken | SimdScheme::KimiK2 => {
       // SAFETY: `window` supplies 64 readable bytes and `classifier` has the
       // necessary CPU feature check.
       let masks = unsafe { classifier.classify_o200k(window.as_ptr()) }?;
-      Some(o200k_token_starts(window, masks))
+      Some(o200k_token_starts(window, masks, scheme))
     }
   }
 }
@@ -335,7 +338,7 @@ fn gpt2_token_starts(bytes: &[u8], masks: AsciiMasks) -> u64 {
 /// calls it only at known token boundaries. A token that reaches the right
 /// edge has no cached end, so the scalar scanner retains all edge lookahead.
 #[inline(always)]
-fn cl100k_token_starts(bytes: &[u8], masks: AsciiMasks) -> u64 {
+fn cl100k_token_starts(bytes: &[u8], masks: AsciiMasks, scheme: SimdScheme) -> u64 {
   let letters = masks.letters;
   let digits = masks.digits;
   let spaces = masks.spaces;
@@ -358,8 +361,12 @@ fn cl100k_token_starts(bytes: &[u8], masks: AsciiMasks) -> u64 {
     & !previous_tab_whitespace
     & !(previous_other & !two_back_space_or_other);
 
-  // `\p{N}{1,3}+`: run starts re-arm every three digits.
-  let digit_starts = cl100k_digit_starts(digits);
+  // Qwen's two word classes differ only for non-ASCII marks.
+  let digit_starts = if scheme == SimdScheme::Qwen {
+    digits
+  } else {
+    cl100k_digit_starts(digits)
+  };
 
   // ` ?[^\s\p{L}\p{N}]++[\r\n]*+`: punctuation continues through an
   // adjacent punctuation run, and only literal space can prefix it.
@@ -404,7 +411,7 @@ fn ascii_contraction_len(bytes: &[u8], offset: usize) -> Option<usize> {
 /// a known token boundary and discards right-edge starts, leaving every
 /// cross-window ambiguity to the scalar scanner.
 #[inline(always)]
-fn o200k_token_starts(bytes: &[u8], masks: O200kAsciiMasks) -> u64 {
+fn o200k_token_starts(bytes: &[u8], masks: O200kAsciiMasks, scheme: SimdScheme) -> u64 {
   let letters = masks.letters;
   let uppercase = masks.uppercase;
   let lowercase = letters & !uppercase;
@@ -417,7 +424,11 @@ fn o200k_token_starts(bytes: &[u8], masks: O200kAsciiMasks) -> u64 {
   // ` ?[^\s\p{L}\p{N}]+[\r\n/]*`: the slash is ordinary punctuation
   // until a newline begins the tail. Exclude an absorbed tail from every
   // other-class rule so it cannot start a separate punctuation token.
-  let tail_class = linebreaks | masks.slashes;
+  let tail_class = if scheme == SimdScheme::KimiK2 {
+    linebreaks
+  } else {
+    linebreaks | masks.slashes
+  };
   let absorbed_tail = smear_up(linebreaks & (other << 1), tail_class);
   let other = other & !absorbed_tail;
 
@@ -437,13 +448,20 @@ fn o200k_token_starts(bytes: &[u8], masks: O200kAsciiMasks) -> u64 {
     & !(previous_other & !two_back_space_or_other))
     | (uppercase & (lowercase << 1));
 
-  let digit_starts = cl100k_digit_starts(digits);
+  let digit_starts = if scheme == SimdScheme::Tekken {
+    digits
+  } else {
+    cl100k_digit_starts(digits)
+  };
   let punctuation_starts = other & !(other << 1) & !(spaces << 1);
 
   let whitespace = masks.whitespace & !absorbed_tail;
   let whitespace_starts = newline_aware_whitespace_starts(whitespace, linebreaks);
 
   let mut starts = letter_starts | digit_starts | punctuation_starts | whitespace_starts | 1;
+  if scheme == SimdScheme::Tekken {
+    return starts;
+  }
   let mut contractions = masks.apostrophes & starts & (letters << 1) & TRUSTED_BITS;
   let mut forced_boundary = None;
   while contractions != 0 {
@@ -500,9 +518,11 @@ fn newline_aware_whitespace_starts(whitespace: u64, linebreaks: u64) -> u64 {
 
     let last_newline = 63 - (linebreaks & run).leading_zeros() as usize;
     let tail_start = last_newline + 1;
-    if tail_start < end {
+    // If the run crosses the window, a later newline can absorb this
+    // entire tail. cl100k also absorbs it at end of input. Defer to scalar.
+    if tail_start < end && end < BATCH_BYTES {
       starts |= 1_u64 << tail_start;
-      if end < BATCH_BYTES && end - tail_start > 1 {
+      if end - tail_start > 1 {
         starts |= 1_u64 << (end - 1);
       }
     }
@@ -577,9 +597,20 @@ mod tests {
       let mut expected = 1_u64;
       let mut position = batch_start;
       loop {
+        let start = position;
         position = pretoken_end(text, position);
         let offset = position - batch_start;
         if offset >= 61 {
+          break;
+        }
+        // A newline in an unfinished whitespace run needs lookahead
+        // beyond this window. The scalar iterator will resolve its end.
+        if scheme != SimdScheme::Gpt2
+          && matches!(bytes[position - 1], b'\r' | b'\n')
+          && bytes[start..batch_start + BATCH_BYTES]
+            .iter()
+            .all(|b| matches!(b, b' ' | 9..=13))
+        {
           break;
         }
         expected |= 1_u64 << offset;
@@ -723,6 +754,7 @@ mod tests {
         " later words 1234?!\r\n".repeat(4)
       );
       assert_mask_starts_match_scalar(&text, SimdScheme::Cl100k, crate::cl100k::pretoken_end);
+      assert_mask_starts_match_scalar(&text, SimdScheme::Qwen, crate::cl100k::qwen2_end);
     }
   }
 
@@ -744,6 +776,8 @@ mod tests {
         " later words 1234?!\r\n".repeat(4)
       );
       assert_mask_starts_match_scalar(&text, SimdScheme::O200k, crate::o200k::pretoken_end);
+      assert_mask_starts_match_scalar(&text, SimdScheme::Tekken, crate::o200k::tekken_end);
+      assert_mask_starts_match_scalar(&text, SimdScheme::KimiK2, crate::o200k::kimi_k2_end);
     }
   }
 
@@ -918,7 +952,12 @@ mod tests {
           crate::gpt2::pretoken_end as fn(&str, usize) -> usize,
         ),
         (SimdScheme::Cl100k, crate::cl100k::pretoken_end),
+        (SimdScheme::Cl100k, crate::cl100k::llama3_end),
+        (SimdScheme::Qwen, crate::cl100k::qwen2_end),
+        (SimdScheme::Qwen, crate::cl100k::qwen35_end),
         (SimdScheme::O200k, crate::o200k::pretoken_end),
+        (SimdScheme::Tekken, crate::o200k::tekken_end),
+        (SimdScheme::KimiK2, crate::o200k::kimi_k2_end),
       ] {
         let batches = assert_batched_boundary_state_matches_scalar(text, scheme, pretoken_end);
         assert!(

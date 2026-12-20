@@ -2,6 +2,9 @@ from collections.abc import Sequence
 from os import PathLike
 from typing import Any, Literal, final
 
+def list_patterns(*, experimental: bool = False) -> dict[str, str]: ...
+def pat_str(name: str, *, experimental: bool = False) -> str: ...
+
 @final
 class BigramCounter:
     def __new__(cls, /, pre_tokenizer: PreTokenizer) -> BigramCounter: ...

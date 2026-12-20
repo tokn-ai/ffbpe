@@ -8,6 +8,7 @@ use regex_syntax::{
 use super::ascii;
 
 static CHAR_CLASSES: LazyLock<Box<[u8]>> = LazyLock::new(unicode_class_table);
+static DECIMAL: LazyLock<ClassUnicode> = LazyLock::new(|| unicode_class(r"\p{Nd}"));
 static CASE_D: LazyLock<ClassUnicode> = LazyLock::new(|| unicode_class(r"(?i:d)"));
 static CASE_E: LazyLock<ClassUnicode> = LazyLock::new(|| unicode_class(r"(?i:e)"));
 static CASE_L: LazyLock<ClassUnicode> = LazyLock::new(|| unicode_class(r"(?i:l)"));
@@ -22,6 +23,9 @@ const NUMBER: u8 = 1 << 1;
 const WHITESPACE: u8 = 1 << 2;
 const O200K_UPPER_OR_SHARED: u8 = 1 << 3;
 const O200K_LOWER_OR_SHARED: u8 = 1 << 4;
+const MARK: u8 = 1 << 5;
+const HAN: u8 = 1 << 6;
+const PUNCTUATION_OR_SYMBOL: u8 = 1 << 7;
 
 #[derive(Clone, Copy)]
 pub(super) struct ClassTable(&'static [u8]);
@@ -46,18 +50,21 @@ impl ClassTable {
   }
 
   #[inline(always)]
-  fn case_class(self, codepoint: u32) -> CaseClass {
-    case_class_from_flags(self.flags(codepoint))
-  }
-
-  #[inline(always)]
-  pub(super) fn case_class_at(self, text: &str, start: usize) -> (CaseClass, usize) {
+  pub(super) fn case_class_at<const EXCLUDE_HAN: bool>(
+    self,
+    text: &str,
+    start: usize,
+  ) -> (CaseClass, usize) {
     let bytes = text.as_bytes();
     debug_assert!(start < bytes.len());
     debug_assert!(text.is_char_boundary(start));
     debug_assert!(!bytes[start].is_ascii());
     let (codepoint, width) = decode_non_ascii(bytes, start);
-    (self.case_class(codepoint), width)
+    let flags = self.flags(codepoint);
+    if EXCLUDE_HAN && flags & HAN != 0 {
+      return (CaseClass::Other, width);
+    }
+    (case_class_from_flags(flags), width)
   }
 }
 
@@ -102,6 +109,34 @@ pub(super) fn is_number(ch: char) -> bool {
 }
 
 #[inline]
+pub(super) fn is_decimal(ch: char) -> bool {
+  if ch.is_ascii() {
+    ch.is_ascii_digit()
+  } else {
+    class_contains(&DECIMAL, ch)
+  }
+}
+
+// Only the first group may contain fewer than three scalars. Measure a run
+// once, then consume its remaining triples without looking ahead again.
+pub(super) fn right_group_end(text: &str, start: usize, digit: impl Fn(char) -> bool) -> usize {
+  let mut chars = text[start..].chars().take_while(|&ch| digit(ch));
+  let mut ends = [start; 3];
+  let mut end = start;
+  for slot in &mut ends {
+    let Some(ch) = chars.next() else {
+      return end;
+    };
+    end += ch.len_utf8();
+    *slot = end;
+  }
+  if text[..start].chars().next_back().is_some_and(&digit) {
+    return end;
+  }
+  ends[(chars.count() + 2) % 3]
+}
+
+#[inline]
 pub(super) fn is_whitespace(ch: char) -> bool {
   char_class(ch) == CharClass::Whitespace
 }
@@ -112,17 +147,22 @@ pub(super) fn is_other(ch: char) -> bool {
 }
 
 #[inline]
-pub(super) fn case_class(ch: char) -> CaseClass {
-  if ch.is_ascii_uppercase() {
-    return CaseClass::Upper;
-  }
-  if ch.is_ascii_lowercase() {
-    return CaseClass::Lower;
-  }
+pub(super) fn is_mark(ch: char) -> bool {
+  !ch.is_ascii() && CHAR_CLASSES[ch as usize] & MARK != 0
+}
+
+#[inline]
+pub(super) fn is_han(ch: char) -> bool {
+  !ch.is_ascii() && CHAR_CLASSES[ch as usize] & HAN != 0
+}
+
+#[inline]
+pub(super) fn is_punctuation_or_symbol(ch: char) -> bool {
   if ch.is_ascii() {
-    return CaseClass::Other;
+    ch.is_ascii_punctuation()
+  } else {
+    CHAR_CLASSES[ch as usize] & PUNCTUATION_OR_SYMBOL != 0
   }
-  ClassTable::get().case_class(ch as u32)
 }
 
 #[inline(always)]
@@ -282,6 +322,17 @@ pub(super) fn scan_same_class(text: &str, start: usize, class: CharClass) -> usi
 
 pub(super) fn scan_whitespace(text: &str, start: usize) -> usize {
   WhitespaceRun::scan(text, start).without_newlines(text.len(), start)
+}
+
+pub(super) fn scan_whitespace_before_number(text: &str, start: usize) -> usize {
+  let run = WhitespaceRun::scan(text, start);
+  if let Some(end) = run.last_newline_end {
+    return end;
+  }
+  if run.end < text.len() && is_number(char_at(text, run.end)) {
+    return run.end;
+  }
+  run.without_newlines(text.len(), start)
 }
 
 pub(super) fn scan_whitespace_with_newlines(
@@ -447,6 +498,9 @@ fn unicode_class_table() -> Box<[u8]> {
     (r"\s", WHITESPACE),
     (r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]", O200K_UPPER_OR_SHARED),
     (r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]", O200K_LOWER_OR_SHARED),
+    (r"\p{M}", MARK),
+    (r"\p{Han}", HAN),
+    (r"[\p{P}\p{S}]", PUNCTUATION_OR_SYMBOL),
   ] {
     for range in unicode_class(pattern).ranges() {
       for classes in &mut table[range.start() as usize..=range.end() as usize] {

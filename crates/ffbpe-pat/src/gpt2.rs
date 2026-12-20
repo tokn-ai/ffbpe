@@ -8,6 +8,10 @@ pub(super) const PATTERN: &str =
 pub(super) const LEGACY_PATTERN: &str =
   r"'s|'t|'re|'ve|'m|'ll|'d| ?[\p{L}]+| ?[\p{N}]+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+";
 
+// Anthropic's legacy tokenizer applies NFKC before this split.
+pub(super) const CLAUDE_LEGACY_PATTERN: &str =
+  r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+";
+
 pub(super) const R50K_PATTERN: &str =
   r"'(?:[sdmt]|ll|ve|re)| ?\p{L}++| ?\p{N}++| ?[^\s\p{L}\p{N}]++|\s++$|\s+(?!\S)|\s";
 

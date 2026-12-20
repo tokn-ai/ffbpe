@@ -76,6 +76,8 @@ export interface RawBpeTrainer {
 
 export interface WasmModule {
   default(input?: unknown): Promise<unknown>
+  patStr(name: string, experimental: boolean): string
+  listPatterns(experimental: boolean): Record<string, string>
   WasmPreTokenizer: new (special_tokens: string[], options: object) => RawPreTokenizer
   WasmBpeTrainer: new (special_tokens: string[], options: object) => RawBpeTrainer
   WasmBpeEncoder: {

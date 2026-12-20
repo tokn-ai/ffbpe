@@ -26,7 +26,7 @@ model directory.
 ## Browser
 
 ```ts
-import { BpeEncoder, FFBPE } from "@tokn-ai/ffbpe/browser"
+import { BpeEncoder, FFBPE, patStr } from "@tokn-ai/ffbpe/browser"
 
 await FFBPE.init()
 
@@ -56,7 +56,7 @@ Load a ranked `.tiktoken` asset directly when building custom preset tooling:
 ```ts
 const encoder = BpeEncoder.fromTiktoken(modelText, [
   { text: "<|endoftext|>", id: 100_257 },
-], { pat_str })
+], { pat_str: patStr("cl100k_base") })
 ```
 
 For named, verified common encodings, prefer `@tokn-ai/ffbpe-presets`.
@@ -64,6 +64,43 @@ For named, verified common encodings, prefer `@tokn-ai/ffbpe-presets`.
 The browser adapter currently reads each `File`/`Blob` into memory. Native
 Python file chunking and segment offsets are intentionally not simulated in
 the first WASM package.
+
+## Select a pretokenization pattern
+
+After initialization, `patStr` returns a regex for a known pattern or model
+name. It throws for unknown names. You can also supply a custom regex string
+directly in `pat_str`. The pattern controls where text splits before BPE.
+Vocabulary, merges, and special tokens are configured separately.
+
+```ts
+import { FFBPE, PreTokenizer, listPatterns, patStr } from "@tokn-ai/ffbpe"
+
+await FFBPE.init()
+const families = listPatterns()
+console.log(families["Qwen/Qwen4-35B-A3B"]) // "qwen3.5"
+const tokenizer = new PreTokenizer([], { pat_str: patStr("qwen4") })
+tokenizer.split("v1234").map(span => span.text) // ["v", "1", "2", "3", "4"]
+```
+
+Use `listPatterns()` to see all supported names, including `glm-5.3`,
+`kimi-k3.1-pro`, `grok-2` and `mistral-large-4`. Apply any normalization
+before splitting. See the [model guide](https://github.com/tokn-ai/ffbpe/blob/master/crates/ffbpe-pat/README.md#choosing-a-pattern).
+
+By default, lookup and listing include verified rules only. The legacy
+`claude-legacy` rule expects NFKC-normalized text. Opt in separately on
+each call to try estimated boundaries for current Claude or GPT-6 models.
+
+```ts
+const options = { experimental: true }
+const names = listPatterns(options)
+console.log(names["gpt-6.3-astra"]) // "o200k"
+const pat_str = patStr("claude-sonnet-5-5", options)
+new PreTokenizer([], { pat_str }).split("中文abc1234").map(s => s.text)
+// ["中文", "abc", "1234"]
+```
+
+The Claude rule only models the initial character grouping stage. GPT-6
+uses o200k as an estimate. Provider token counts and IDs may differ.
 
 ## Train and encode
 

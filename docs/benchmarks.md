@@ -43,9 +43,11 @@ The automated PR report scans 5 MiB per corpus with nine paired samples using
 the default build on both revisions, then repeats the scan with `--features
 simd` as a separate report. Its SIMD section compares the feature builds across
 revisions and the PR's scalar and feature builds on the same inputs. The report
-records whether AVX2, NEON, or only the scalar fallback was available. GPT-2,
-r50k, cl100k, and o200k are reported separately; Chinese rows are controls
-because their leading non-ASCII window disables the optional ASCII SIMD backend.
+records whether AVX2, NEON, or only the scalar fallback was available. The
+default report includes all 16 PAT rules and a custom regex control.
+Models that share a rule share one benchmark row. The SIMD table includes
+the ten eligible rules. Chinese rows are controls because their
+leading non-ASCII window disables the optional ASCII SIMD backend.
 The read-only benchmark job also renders the candidate report into its job summary
 so renderer changes can be reviewed before their trusted comment renderer
 reaches `master`.

@@ -14,7 +14,7 @@ use ffbpe::{
 
 mod pretokenizer_patterns;
 
-use pretokenizer_patterns::{DATASETS, PATTERNS};
+use pretokenizer_patterns::{DATASETS, patterns};
 
 fn build_gpt2_encoder_from_fixtures(name: &str) -> ffbpe::bpe::BpeEncoder<u8> {
   BpeBuilder::new()
@@ -44,7 +44,7 @@ fn bench_pretokenizer(c: &mut Criterion) {
 fn bench_pretokenizer_scan(c: &mut Criterion) {
   let datasets = DATASETS.map(|(name, path)| (name, fixture_prefix(path, 1 << 20)));
 
-  for (pattern_name, pattern) in PATTERNS {
+  for (pattern_name, pattern) in patterns() {
     let pretokenizer = PreTokenizer::try_new(&[], None, Some(pattern)).unwrap();
     let reference = Regex::new(pattern).unwrap();
     let mut group = c.benchmark_group(format!("pretokenizer/scan/{pattern_name}"));
