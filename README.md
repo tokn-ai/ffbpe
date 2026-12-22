@@ -170,7 +170,7 @@ model.save_pretrained("my-tokenizer", split_on_vocab_bigrams=False)
 
 Unicode-bigram shaping is an explicit two-pass workflow:
 
-1. Count adjacent Unicode pairs.
+1. Count eligible Unicode pairs within each PAT word, excluding special tokens.
 2. Retain the most frequent pairs, including every tie at the boundary.
 3. Count words using the retained pairs.
 4. Carry the measured cutoff into BPE training.
@@ -214,6 +214,11 @@ model.save_pretrained(
   unicode_bigrams=selection.bigrams,
 )
 ```
+
+Use the same PAT for both passes and the encoder. For example, Kimi separates
+`中한`, so that pair cannot displace `東京` from the retained set. The cutoff
+measures Unicode pairs. Different character pairs can share a UTF-8 byte pair,
+so this cutoff does not guarantee equivalent byte-level training.
 
 `train()` stops before a new merge below `bigram_cutoff_freq`. Equality is valid
 because selection retains all ties at the cutoff. Manual `step()` calls remain

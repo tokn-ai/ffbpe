@@ -13,6 +13,11 @@ Benchmark both choices on representative text; neither is a universal default.
 ## Select Unicode bigrams
 
 Selection is a two-pass workflow, so the corpus must be replayable.
+Use the same PAT and special tokens for both passes and for the encoder.
+Selection counts adjacent eligible characters inside each PAT word. It
+ignores previously retained pairs and vocabulary-derived encoding cuts.
+This stops frequent pairs across mandatory splits from consuming a
+`top_k` slot. For example, Kimi separates `中한` while Qwen 4 keeps it together.
 
 ```python
 from ffbpe import BpeTrainer, PreTokenizer
@@ -38,6 +43,10 @@ word_counter = (
 )
 word_counter.add_source(corpus.scan())
 ```
+
+The cutoff measures character pairs. It cannot bound the frequency of a
+byte pair shared by several different character pairs. Measure byte-level
+training separately when using this option.
 
 Selection includes every tie at `cutoff_freq`. Carry that boundary into the
 trainer so automatic training stops before learning a pair below the measured

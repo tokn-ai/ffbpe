@@ -32,6 +32,11 @@ export interface BpeEncoderOptions extends PreTokenizerOptions {
   split_on_vocab_bigrams?: boolean
 }
 
+export interface BpeLoadOptions extends BpeEncoderOptions {
+  /** Use 1 for raw model files trained with the original bigram script ranges. */
+  unicode_bigram_ranges?: 1 | 2
+}
+
 export interface TiktokenSpecialToken {
   text: string
   id: number
@@ -65,6 +70,8 @@ export interface ModelConfig {
   special_tokens: string[]
   pat_str: string | null
   unicode_bigrams: string[] | null
+  /** Saved models without a range version use the original script coverage. */
+  unicode_bigram_ranges?: 1 | 2
   unicode_bigram_mixed_boundary: UnicodeBigramMixedBoundary
   split_on_vocab_bigrams: boolean
 }

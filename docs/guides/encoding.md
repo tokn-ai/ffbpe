@@ -32,6 +32,13 @@ encoder = BpeEncoder.from_pretrained("my-tokenizer")
 The directory contains `vocab.json`, `merges.txt`, and `ffbpe.json`. FFBPE also
 reads the legacy `unitoken.json` metadata name.
 
+Models saved with retained Unicode bigrams now record
+`unicode_bigram_ranges=2`. This includes CJK Extensions H, I and J and the
+CJK Compatibility Ideographs Supplement. Older directories without that
+field keep their original character ranges. When loading older vocabulary
+and merge files directly, pass `unicode_bigram_ranges=1` to `BpeEncoder.load`
+along with the original PAT and retained pairs.
+
 ## Raw model files
 
 Byte models default to GPT-2 serialization. Unicode models use the lossless
@@ -56,8 +63,10 @@ The GPT-2 format cannot represent Unicode-unit models.
 
 ## Vocabulary-bigram splitting
 
-Encoders can partition long pretokenized words using bigrams already present in
-the model vocabulary. This changes the amount of work, not token IDs.
+Encoders can partition pretokenized words using bigrams already present in
+the model vocabulary while preserving token IDs. For Unicode models with
+byte fragments spanning a character boundary, the encoder automatically
+skips this optimization. Single-character byte fallback remains eligible.
 
 ```python
 encoder = model.encoder(split_on_vocab_bigrams=False)

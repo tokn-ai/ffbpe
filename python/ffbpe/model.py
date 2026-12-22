@@ -160,4 +160,6 @@ class BpeModel:
       "unicode_bigram_mixed_boundary": unicode_bigram_mixed_boundary,
       "split_on_vocab_bigrams": split_on_vocab_bigrams,
     }
+    if unicode_bigrams is not None:
+      config["unicode_bigram_ranges"] = 2
     write_model_config(output_dir / MODEL_CONFIG_FILENAME, config)

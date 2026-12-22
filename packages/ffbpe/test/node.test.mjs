@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -11,6 +11,7 @@ import {
   FFBPE,
   PreTokenizer,
   WordCounter,
+  patStr,
   trainBpe,
 } from "../dist/node.js"
 
@@ -84,6 +85,41 @@ test("Unicode training and serialization round trip", () => {
 
   assert.equal(encoder.decode(encoder.encode("你好世界")), "你好世界")
   assert.equal(JSON.parse(files["ffbpe.json"]).unit, "unicode")
+  assert.equal(JSON.parse(files["ffbpe.json"]).unicode_bigram_ranges, undefined)
+})
+
+test("pretrained models preserve the Unicode bigram ranges used for splitting", async (t) => {
+  const text = "中\u{31350}"
+  const trainer = new BpeTrainer([], { unit: "unicode" })
+  trainer.addWords({ [text]: 3 })
+  trainer.train(270)
+  const model = trainer.validateModel()
+  const options = { pat_str: patStr("gemma-4"), unicode_bigrams: [] }
+  const current = model.encoder(options).encode(text)
+  const legacy = model.encoder().encodeWord(text)
+  assert.equal(current.length, 2)
+  assert.equal(legacy.length, 1)
+
+  const directory = await mkdtemp(join(tmpdir(), "ffbpe-bigram-ranges-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await model.savePretrained(directory, options)
+  const path = join(directory, "ffbpe.json")
+  const config = JSON.parse(await readFile(path, "utf8"))
+  assert.equal(config.unicode_bigram_ranges, 2)
+  assert.deepEqual((await BpeEncoder.fromPretrained(directory)).encode(text), current)
+  const files = [join(directory, config.vocab_file), join(directory, config.merges_file)]
+  const load = (extra = {}) => BpeEncoder.load(...files, { ...options, unit: "unicode", ...extra })
+  assert.deepEqual((await load()).encode(text), current)
+  assert.deepEqual((await load({ unicode_bigram_ranges: 1 })).encode(text), legacy)
+  await assert.rejects(load({ unicode_bigram_ranges: 3 }), /unicode_bigram_ranges/)
+  for (const unicode_bigram_ranges of [undefined, 1]) {
+    await writeFile(path, JSON.stringify({ ...config, unicode_bigram_ranges }))
+    assert.deepEqual((await BpeEncoder.fromPretrained(directory)).encode(text), legacy)
+  }
+  for (const unicode_bigram_ranges of [0, 3, null, true, "2"]) {
+    await writeFile(path, JSON.stringify({ ...config, unicode_bigram_ranges }))
+    await assert.rejects(BpeEncoder.fromPretrained(directory), /unicode_bigram_ranges/)
+  }
 })
 
 test("numeric arguments reject lossy JavaScript values", () => {

@@ -47,12 +47,12 @@ test("browser file helpers accept Blob inputs", async () => {
 
   assert.deepEqual(await pretokenizer.getWordsFromFile(corpus), { a: 2, b: 1 })
 
-  const selection = await pretokenizer.selectUnicodeBigramsFromFile(
-    new Blob(["你好你好"]),
-    1,
-    1,
-  )
-  assert.equal(selection.bigrams.length, 1)
+  const chinese = new Blob(["你好你好"])
+  const individual = await pretokenizer.selectUnicodeBigramsFromFile(chinese, 1, 1)
+  assert.deepEqual(individual.bigrams, [])
+  const words = await new PreTokenizer([]).selectUnicodeBigramsFromFile(chinese, 1, 1)
+  assert.deepEqual(words.bigrams, ["你好"])
+  assert.equal(words.cutoff_freq, 2)
 
   const model = trainBpe("hello browser", { vocab_size: 270 })
   const files = model.toPretrainedFiles()

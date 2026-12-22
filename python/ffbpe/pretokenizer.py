@@ -43,7 +43,7 @@ class PreTokenizer:
     )
 
   def bigram_counter(self) -> BigramCounter:
-    """Create an empty mergeable Unicode bigram counter."""
+    """Count eligible character pairs within PAT words, before bigram splitting."""
     return self._inner.bigram_counter()
 
   def word_counter(self) -> WordCounter:
@@ -65,6 +65,11 @@ class PreTokenizer:
     chunk_size: int = 1024 * 1024,
     boundary: BoundaryMode = "auto",
   ) -> list[tuple[int, int]]:
+    """Return byte offsets and lengths. Auto keeps PAT words and specials intact.
+
+    Explicit line and UTF-8 modes may split a word. Use EOT mode when every
+    occurrence of the configured marker is a document boundary.
+    """
     return self._inner.find_chunk_boundaries(path, chunk_size=chunk_size, boundary=boundary)
 
   def get_words_from_file(

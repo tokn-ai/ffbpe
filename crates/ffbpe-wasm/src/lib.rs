@@ -620,6 +620,7 @@ struct EncoderOptions {
   special_tokens: Option<Vec<String>>,
   pat_str: Option<String>,
   unicode_bigrams: Option<Vec<String>>,
+  legacy_unicode_bigram_ranges: bool,
   unicode_bigram_mixed_boundary: String,
   split_on_vocab_bigrams: bool,
 }
@@ -638,6 +639,7 @@ impl Default for EncoderOptions {
       special_tokens: None,
       pat_str: None,
       unicode_bigrams: None,
+      legacy_unicode_bigram_ranges: false,
       unicode_bigram_mixed_boundary: "keep".to_string(),
       split_on_vocab_bigrams: true,
     }
@@ -703,11 +705,15 @@ where
     .set_special_tokens(options.special_tokens.clone())
     .set_pat_str(options.pat_str.clone())
     .set_split_on_vocab_bigrams(options.split_on_vocab_bigrams);
-  configure_encoder(
+  let mut encoder = configure_encoder(
     builder.build(spec)?,
     options.unicode_bigrams.as_deref(),
     &options.unicode_bigram_mixed_boundary,
-  )
+  )?;
+  if options.legacy_unicode_bigram_ranges {
+    encoder.pre_tokenizer = encoder.pre_tokenizer.with_legacy_unicode_bigram_ranges();
+  }
+  Ok(encoder)
 }
 
 fn parse_tiktoken_ranks(model: &str) -> MyResult<Vec<(Vec<u8>, Idx)>> {

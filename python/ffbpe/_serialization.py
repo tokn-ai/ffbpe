@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import Literal, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 
 MODEL_CONFIG_FILENAME = "ffbpe.json"
@@ -17,6 +17,7 @@ class ModelConfig(TypedDict):
   special_tokens: list[str]
   pat_str: str | None
   unicode_bigrams: list[str] | None
+  unicode_bigram_ranges: NotRequired[Literal[1, 2]]
   unicode_bigram_mixed_boundary: Literal["keep", "split"]
   split_on_vocab_bigrams: bool
 
@@ -82,5 +83,8 @@ def read_model_config(directory: Path) -> ModelConfig:
     raise ValueError("Invalid FFBPE model config field 'unicode_bigrams'")
   if value["unicode_bigram_mixed_boundary"] not in ("keep", "split"):
     raise ValueError("Invalid FFBPE model config field 'unicode_bigram_mixed_boundary'")
+  ranges = value.get("unicode_bigram_ranges", 1)
+  if type(ranges) is not int or ranges not in (1, 2):
+    raise ValueError("Invalid FFBPE model config field 'unicode_bigram_ranges'")
 
   return cast(ModelConfig, value)

@@ -1,14 +1,17 @@
 use ahash::{AHashMap, AHashSet};
 use fancy_regex::Regex;
 use lazy_static::lazy_static;
-use memchr::memmem;
 use rayon::iter::{IntoParallelIterator, ParallelIterator as _};
 use std::{
-  collections::{BTreeMap, BTreeSet},
-  fs::{self, File},
+  collections::BTreeMap,
+  fs::File,
   io::{Read as _, Seek},
   path::Path,
+  sync::Arc,
 };
+
+mod chunking;
+pub use chunking::{_find_chunk_boundaries, _find_chunk_boundaries_with_options};
 
 use crate::{
   MyError, MyResult,
@@ -166,7 +169,10 @@ pub struct PreTokenizer {
   pub unicode_bigrams: Option<AHashSet<(char, char)>>,
   pub unicode_bigram_mixed_boundary: UnicodeBigramMixedBoundary,
   pub metrics: bool,
+  // Retain the literal alternatives for safe file cuts, including overlapping specials.
+  special_tokens: Arc<[String]>,
   vocab_bigram_index: VocabBigramIndex,
+  bigram_ranges: BigramRanges,
 }
 
 /// The kind of a borrowed output from the complete pretokenization pipeline.
@@ -213,16 +219,25 @@ impl PreTokenizer {
     Ok(Self {
       re_pat,
       re_special_tokens,
+      special_tokens: Arc::from(special_tokens),
       end_of_text: end_of_text.unwrap_or(DEFAULT_EOT).to_string(),
       unicode_bigrams: None,
       unicode_bigram_mixed_boundary: UnicodeBigramMixedBoundary::default(),
       metrics: true,
       vocab_bigram_index: VocabBigramIndex::disabled(),
+      bigram_ranges: BigramRanges::Current,
     })
   }
 
   pub fn with_unicode_bigrams(mut self, bigrams: AHashSet<(char, char)>) -> Self {
     self.unicode_bigrams = Some(bigrams);
+    self
+  }
+
+  /// Preserve the script coverage of models saved before CJK Extensions H–J
+  /// were included in Unicode bigram shaping.
+  pub fn with_legacy_unicode_bigram_ranges(mut self) -> Self {
+    self.bigram_ranges = BigramRanges::Legacy;
     self
   }
 
@@ -246,27 +261,10 @@ impl PreTokenizer {
     mut emit: impl FnMut(PreTokenPiece<'a>) -> MyResult<()>,
   ) -> MyResult<()> {
     let mut split_points = Vec::new();
-    if self.re_special_tokens.as_str() == "$^" {
-      return self.for_each_word(text, &mut split_points, &mut emit);
-    }
-
-    let mut last_pos = 0;
-    for found in self.re_special_tokens.find_iter(text) {
-      let special = found?;
-      if special.start() > last_pos {
-        self.for_each_word(
-          &text[last_pos..special.start()],
-          &mut split_points,
-          &mut emit,
-        )?;
-      }
-      emit(PreTokenPiece::Special(&text[special.start()..special.end()]))?;
-      last_pos = special.end();
-    }
-    if last_pos < text.len() {
-      self.for_each_word(&text[last_pos..], &mut split_points, &mut emit)?;
-    }
-    Ok(())
+    self.for_each_logical_piece(text, |piece| match piece {
+      PreTokenPiece::Special(_) => emit(piece),
+      PreTokenPiece::Word(word) => self.emit_vocab_bigram_segments(word, &mut split_points, &mut emit),
+    })
   }
 
   /// Visit user-visible special tokens and pretokens in input order.
@@ -280,55 +278,36 @@ impl PreTokenizer {
     mut emit: impl FnMut(PreTokenPiece<'a>) -> MyResult<()>,
   ) -> MyResult<()> {
     if self.re_special_tokens.as_str() == "$^" {
-      return for_each_pretoken(
-        text,
-        &self.re_pat,
-        self.unicode_bigrams.as_ref(),
-        self.unicode_bigram_mixed_boundary,
-        |word| emit(PreTokenPiece::Word(word)),
-      );
+      return self.for_each_shaped_word(text, |word| emit(PreTokenPiece::Word(word)));
     }
 
     let mut last_pos = 0;
     for found in self.re_special_tokens.find_iter(text) {
       let special = found?;
       if special.start() > last_pos {
-        for_each_pretoken(
-          &text[last_pos..special.start()],
-          &self.re_pat,
-          self.unicode_bigrams.as_ref(),
-          self.unicode_bigram_mixed_boundary,
-          |word| emit(PreTokenPiece::Word(word)),
-        )?;
+        self.for_each_shaped_word(&text[last_pos..special.start()], |word| emit(PreTokenPiece::Word(word)))?;
       }
       emit(PreTokenPiece::Special(&text[special.start()..special.end()]))?;
       last_pos = special.end();
     }
     if last_pos < text.len() {
-      for_each_pretoken(
-        &text[last_pos..],
-        &self.re_pat,
-        self.unicode_bigrams.as_ref(),
-        self.unicode_bigram_mixed_boundary,
-        |word| emit(PreTokenPiece::Word(word)),
-      )?;
+      self.for_each_shaped_word(&text[last_pos..], |word| emit(PreTokenPiece::Word(word)))?;
     }
     Ok(())
   }
 
-  fn for_each_word<'a>(
-    &self,
-    text: &'a str,
-    split_points: &mut Vec<usize>,
-    emit: &mut impl FnMut(PreTokenPiece<'a>) -> MyResult<()>,
+  fn for_each_shaped_word<'a>(
+    &self, text: &'a str, mut emit: impl FnMut(&'a str) -> MyResult<()>,
   ) -> MyResult<()> {
-    for_each_pretoken(
-      text,
-      &self.re_pat,
-      self.unicode_bigrams.as_ref(),
-      self.unicode_bigram_mixed_boundary,
-      |word| self.emit_vocab_bigram_segments(word, split_points, emit),
-    )
+    for_each_pattern_pretoken(text, &self.re_pat, |token| {
+      if let Some(bigrams) = &self.unicode_bigrams {
+        for_each_unicode_bigram_segment(
+          token, bigrams, self.unicode_bigram_mixed_boundary, self.bigram_ranges, &mut emit,
+        )
+      } else {
+        emit(token)
+      }
+    })
   }
 
   /// Visit PAT-level pretokens without allocating an output collection.
@@ -396,8 +375,8 @@ impl PreTokenizer {
 
   /// Compute byte `(offset, len)` pairs that split a file into approximately `desired_num_chunks`.
   ///
-  /// Boundaries are adjusted to fall on occurrences of `self.end_of_text` (the EOT marker),
-  /// so that chunks do not split across document boundaries.
+  /// Prefer a configured EOT special token. Otherwise only cut where the PAT
+  /// can restart independently. The requested chunk count is an upper bound.
   pub fn find_chunk_boundaries<P: AsRef<Path>>(
     &self, path: P, desired_num_chunks: usize,
   ) -> MyResult<Vec<(u64, usize)>> {
@@ -407,8 +386,8 @@ impl PreTokenizer {
   pub fn find_chunk_boundaries_with_options<P: AsRef<Path>>(
     &self, path: P, options: ChunkOptions,
   ) -> MyResult<Vec<(u64, usize)>> {
-    let boundaries = _find_chunk_boundaries_with_options(&path, options, &self.end_of_text)?;
-    Ok(boundaries.iter().zip(boundaries.iter().skip(1)).map(|(&a, &b)| (a, (b-a) as usize)).collect())
+    let boundaries = chunking::find_offsets(path.as_ref(), options, &self.end_of_text, Some(self))?;
+    Ok(boundaries.windows(2).map(|pair| (pair[0], (pair[1] - pair[0]) as usize)).collect())
   }
 
   /// Read a slice of a file and count pre-tokenized word frequencies within it.
@@ -455,13 +434,8 @@ impl PreTokenizer {
   pub fn get_words_from_file_with_options<P: AsRef<Path>>(
     &self, path: P, options: ChunkOptions,
   ) -> MyResult<BTreeMap<String, Freq>> {
-    let boundaries = _find_chunk_boundaries_with_options(&path, options, &self.end_of_text)?;
+    let params = self.find_chunk_boundaries_with_options(&path, options)?;
     let path = path.as_ref().to_path_buf();
-    let params = boundaries
-      .iter()
-      .zip(boundaries.iter().skip(1))
-      .map(|(start, end)| (*start, (*end - *start) as usize))
-      .collect::<Vec<_>>();
 
     let words = params
       .into_par_iter()
@@ -502,13 +476,8 @@ impl PreTokenizer {
   pub fn build_unicode_bigram_selection_from_file_with_options<P: AsRef<Path>>(
     &self, path: P, options: ChunkOptions, top_k: usize, min_freq: Freq,
   ) -> MyResult<UnicodeBigramSelection> {
-    let boundaries = _find_chunk_boundaries_with_options(&path, options, &self.end_of_text)?;
+    let params = self.find_chunk_boundaries_with_options(&path, options)?;
     let path = path.as_ref().to_path_buf();
-    let params = boundaries
-      .iter()
-      .zip(boundaries.iter().skip(1))
-      .map(|(start, end)| (*start, (*end - *start) as usize))
-      .collect::<Vec<_>>();
 
     let counts = params
       .into_par_iter()
@@ -531,10 +500,24 @@ impl PreTokenizer {
     let buffer = _read_file_to_buffer(&path, offset, len)?;
     let content = String::from_utf8_lossy(&buffer);
     let mut counts = AHashMap::new();
-    for_each_regular_chunk(&content, &self.re_special_tokens, |chunk| {
-      count_unicode_bigrams(chunk, &mut counts, is_unicode_bigram_script)
-    })?;
+    self.count_bigrams_into(&content, &mut counts)?;
     Ok(counts)
+  }
+
+  /// Measure only pairs the PAT allows BPE to merge. Neither a previously
+  /// frozen bigram set nor the encoding-only vocabulary index applies here.
+  pub(crate) fn count_bigrams_into(
+    &self, text: &str, counts: &mut AHashMap<(char, char), Freq>,
+  ) -> MyResult<()> {
+    let mut count = |chunk: &str| {
+      for_each_pattern_pretoken(chunk, &self.re_pat, |token| {
+        count_unicode_bigrams(token, counts, self.bigram_ranges)
+      })
+    };
+    if self.re_special_tokens.as_str() == "$^" {
+      return count(text);
+    }
+    for_each_regular_chunk(text, &self.re_special_tokens, count)
   }
 }
 
@@ -548,27 +531,6 @@ fn _pretokenizer_counter<'a>(s: &'a str, pat: &Regex) -> MyResult<BTreeMap<&'a s
     *result.entry(token).or_default() += 1;
   }
   Ok(result)
-}
-
-pub(crate) fn for_each_pretoken<'a>(
-  s: &'a str,
-  pat: &Regex,
-  unicode_bigrams: Option<&AHashSet<(char, char)>>,
-  unicode_bigram_mixed_boundary: UnicodeBigramMixedBoundary,
-  mut emit: impl FnMut(&'a str) -> MyResult<()>,
-) -> MyResult<()> {
-  for_each_pattern_pretoken(s, pat, |token| {
-    if let Some(unicode_bigrams) = unicode_bigrams {
-      for_each_unicode_bigram_segment(
-        token,
-        unicode_bigrams,
-        unicode_bigram_mixed_boundary,
-        &mut emit,
-      )
-    } else {
-      emit(token)
-    }
-  })
 }
 
 fn for_each_pattern_pretoken<'a>(
@@ -661,19 +623,24 @@ pub(crate) fn select_unicode_bigrams(
   }
 }
 
-pub(crate) fn count_unicode_bigrams(
-  token: &str, counts: &mut AHashMap<(char, char), Freq>, keep_char: impl Fn(char) -> bool,
+fn count_unicode_bigrams(
+  token: &str, counts: &mut AHashMap<(char, char), Freq>, ranges: BigramRanges,
 ) -> MyResult<()> {
-  let mut chars = token.chars();
-  let Some(mut prev) = chars.next() else {
+  // Every eligible scalar takes at least three UTF-8 bytes.
+  if token.len() < 6 {
     return Ok(());
-  };
-  for next in chars {
-    if keep_char(prev) && keep_char(next) {
+  }
+  let mut previous = None;
+  for next in token.chars() {
+    if !ranges.contains(next) {
+      previous = None;
+      continue;
+    }
+    if let Some(prev) = previous {
       let count = counts.entry((prev, next)).or_default();
       *count = count.checked_add(1).ok_or(MyError::FrequencyOverflow)?;
     }
-    prev = next;
+    previous = Some(next);
   }
   Ok(())
 }
@@ -682,6 +649,7 @@ fn for_each_unicode_bigram_segment<'a>(
   token: &'a str,
   unicode_bigrams: &AHashSet<(char, char)>,
   unicode_bigram_mixed_boundary: UnicodeBigramMixedBoundary,
+  ranges: BigramRanges,
   emit: &mut impl FnMut(&'a str) -> MyResult<()>,
 ) -> MyResult<()> {
   let mut chars = token.char_indices();
@@ -689,14 +657,21 @@ fn for_each_unicode_bigram_segment<'a>(
     return emit(token);
   };
   let mut start = 0;
+  let mut left_eligible = ranges.contains(left);
   for (right_byte, right) in chars {
-    if should_split_unicode_bigram_mixed_boundary(left, right, unicode_bigrams, unicode_bigram_mixed_boundary) {
+    let right_eligible = ranges.contains(right);
+    let candidate = match unicode_bigram_mixed_boundary {
+      UnicodeBigramMixedBoundary::Keep => left_eligible && right_eligible,
+      UnicodeBigramMixedBoundary::Split => left_eligible || right_eligible,
+    };
+    if candidate && !unicode_bigrams.contains(&(left, right)) {
       if start < right_byte {
         emit(&token[start..right_byte])?;
       }
       start = right_byte;
     }
     left = right;
+    left_eligible = right_eligible;
   }
   if start < token.len() {
     emit(&token[start..])?;
@@ -704,239 +679,72 @@ fn for_each_unicode_bigram_segment<'a>(
   Ok(())
 }
 
-fn should_split_unicode_bigram_mixed_boundary(
-  left: char,
-  right: char,
-  unicode_bigrams: &AHashSet<(char, char)>,
-  unicode_bigram_mixed_boundary: UnicodeBigramMixedBoundary,
-) -> bool {
-  if unicode_bigrams.contains(&(left, right)) {
-    return false;
-  }
-  match (is_unicode_bigram_script(left), is_unicode_bigram_script(right)) {
-    (true, true) => true,
-    (true, false) | (false, true) => unicode_bigram_mixed_boundary == UnicodeBigramMixedBoundary::Split,
-    (false, false) => false,
-  }
+#[derive(Clone, Copy, Debug)]
+enum BigramRanges {
+  Legacy,
+  Current,
 }
 
-pub(crate) fn is_unicode_bigram_script(ch: char) -> bool {
-  matches!(
-    ch as u32,
-    // CJK Unified Ideographs Extension A.
-    0x3400..=0x4DBF
-      // CJK Unified Ideographs.
-      | 0x4E00..=0x9FFF
-      // CJK Compatibility Ideographs.
-      | 0xF900..=0xFAFF
-      // Hiragana.
-      | 0x3040..=0x309F
-      // Katakana.
-      | 0x30A0..=0x30FF
-      // Hangul Jamo.
-      | 0x1100..=0x11FF
-      // Hangul Compatibility Jamo.
-      | 0x3130..=0x318F
-      // Hangul Jamo Extended-A.
-      | 0xA960..=0xA97F
-      // Hangul Syllables.
-      | 0xAC00..=0xD7AF
-      // Hangul Jamo Extended-B.
-      | 0xD7B0..=0xD7FF
-      // Thai.
-      | 0x0E00..=0x0E7F
-      // Lao.
-      | 0x0E80..=0x0EFF
-      // Khmer.
-      | 0x1780..=0x17FF
-      // Myanmar.
-      | 0x1000..=0x109F
-      // Myanmar Extended-A.
-      | 0xAA60..=0xAA7F
-      // Myanmar Extended-B.
-      | 0xA9E0..=0xA9FF
-      // CJK Unified Ideographs Extension B.
-      | 0x20000..=0x2A6DF
-      // CJK Unified Ideographs Extension C.
-      | 0x2A700..=0x2B73F
-      // CJK Unified Ideographs Extension D.
-      | 0x2B740..=0x2B81F
-      // CJK Unified Ideographs Extension E and F.
-      | 0x2B820..=0x2CEAF
+impl BigramRanges {
+  fn contains(self, ch: char) -> bool {
+    // Block bounds from https://www.unicode.org/Public/17.0.0/ucd/Blocks.txt
+    // Keep the original blocks stable for saved models without a range version.
+    matches!(
+      ch as u32,
+      // CJK Unified Ideographs Extension A.
+      0x3400..=0x4DBF
+        // CJK Unified Ideographs.
+        | 0x4E00..=0x9FFF
+        // CJK Compatibility Ideographs.
+        | 0xF900..=0xFAFF
+        // Hiragana.
+        | 0x3040..=0x309F
+        // Katakana.
+        | 0x30A0..=0x30FF
+        // Hangul Jamo.
+        | 0x1100..=0x11FF
+        // Hangul Compatibility Jamo.
+        | 0x3130..=0x318F
+        // Hangul Jamo Extended-A.
+        | 0xA960..=0xA97F
+        // Hangul Syllables.
+        | 0xAC00..=0xD7AF
+        // Hangul Jamo Extended-B.
+        | 0xD7B0..=0xD7FF
+        // Thai.
+        | 0x0E00..=0x0E7F
+        // Lao.
+        | 0x0E80..=0x0EFF
+        // Khmer.
+        | 0x1780..=0x17FF
+        // Myanmar.
+        | 0x1000..=0x109F
+        // Myanmar Extended-A.
+        | 0xAA60..=0xAA7F
+        // Myanmar Extended-B.
+        | 0xA9E0..=0xA9FF
+        // CJK Unified Ideographs Extension B.
+        | 0x20000..=0x2A6DF
+        // CJK Unified Ideographs Extension C.
+        | 0x2A700..=0x2B73F
+        // CJK Unified Ideographs Extension D.
+        | 0x2B740..=0x2B81F
+        // CJK Unified Ideographs Extension E.
+        | 0x2B820..=0x2CEAF
+        // CJK Unified Ideographs Extension F.
+        | 0x2CEB0..=0x2EBEF
+        // CJK Unified Ideographs Extension G.
+        | 0x30000..=0x3134F
+    ) || matches!(self, Self::Current) && matches!(
+      ch as u32,
       // CJK Unified Ideographs Extension I.
-      | 0x2CEB0..=0x2EBEF
-      // CJK Unified Ideographs Extension G and H.
-      | 0x30000..=0x3134F
-  )
-}
-
-#[hotpath::measure]
-/// Find byte offsets that can be used to split a file into `desired_num_chunks`.
-///
-/// Offsets are aligned to occurrences of `split_special_token` to avoid splitting across
-/// boundaries (typically the end-of-text token).
-pub fn _find_chunk_boundaries<P: AsRef<Path>>(
-  path: P, desired_num_chunks: usize, split_special_token: &str,
-) -> MyResult<Vec<u64>> {
-  _find_chunk_boundaries_with_options(path, ChunkOptions::count(desired_num_chunks), split_special_token)
-}
-
-pub fn _find_chunk_boundaries_with_options<P: AsRef<Path>>(
-  path: P, options: ChunkOptions, split_special_token: &str,
-) -> MyResult<Vec<u64>> {
-  let file_size = fs::metadata(&path)?.len();
-  let desired_num_chunks = options.chunk_count(file_size);
-  if desired_num_chunks <= 1 || file_size == 0 {
-    return Ok(vec![0, file_size]);
+      0x2EBF0..=0x2EE5F
+        // CJK Compatibility Ideographs Supplement.
+        | 0x2F800..=0x2FA1F
+        // CJK Unified Ideographs Extensions H and J.
+        | 0x31350..=0x3347F
+    )
   }
-  let chunk_size = match options.hint {
-    ChunkHint::Count(_) => file_size / desired_num_chunks as u64,
-    ChunkHint::Size(size) => size,
-  };
-  let mini_chunk_size = 4096;
-  let finder = memmem::Finder::new(split_special_token);
-  debug!(
-    file_size = file_size,
-    chunk_size = chunk_size,
-    desired_num_chunks = desired_num_chunks,
-    "find_chunk_boundaries"
-  );
-
-  let mut boundaries = Vec::new();
-  for i in 0..(desired_num_chunks) {
-    boundaries.push(chunk_size * i as u64);
-  }
-  boundaries.push(file_size);
-
-  let mut file = File::open(&path)?;
-  let has_split_token = if matches!(options.boundary, BoundaryMode::Auto | BoundaryMode::Eot) {
-    _file_contains(&mut file, &finder, mini_chunk_size, split_special_token.len())?
-  } else {
-    false
-  };
-
-  match options.boundary {
-    BoundaryMode::Eot => {
-      if !has_split_token {
-        return Ok(vec![0, file_size]);
-      }
-      _align_eot_boundaries(&mut file, &mut boundaries, &finder, mini_chunk_size, file_size)?;
-    }
-    BoundaryMode::Auto if has_split_token => {
-      _align_eot_boundaries(&mut file, &mut boundaries, &finder, mini_chunk_size, file_size)?;
-    }
-    BoundaryMode::Auto | BoundaryMode::Line => {
-      for boundary in boundaries.iter_mut().skip(1).take(desired_num_chunks - 1) {
-        *boundary = _align_line_boundary(&mut file, *boundary, file_size, mini_chunk_size)?;
-      }
-    }
-    BoundaryMode::Utf8 => {
-      for boundary in boundaries.iter_mut().skip(1).take(desired_num_chunks - 1) {
-        *boundary = _align_utf8_boundary(&mut file, *boundary, file_size)?;
-      }
-    }
-  }
-
-  let deduplicated_boundaries = boundaries.into_iter().collect::<BTreeSet<_>>();
-  debug!(boundaries.len=?deduplicated_boundaries.len(), "find_chunk_boundaries");
-  Ok(deduplicated_boundaries.into_iter().collect())
-}
-
-fn _align_eot_boundaries(
-  file: &mut File, boundaries: &mut [u64], finder: &memmem::Finder, window_size: usize, file_size: u64,
-) -> MyResult<()> {
-  let interior_count = boundaries.len().saturating_sub(2);
-  for boundary in boundaries.iter_mut().skip(1).take(interior_count) {
-    let mut initial_position = *boundary;
-    let _ = file.seek(std::io::SeekFrom::Start(initial_position))?;
-    loop {
-      let mut buffer = vec![0; window_size];
-      let bytes_read = file.read(&mut buffer)?;
-      if bytes_read < window_size {
-        *boundary = file_size;
-        break;
-      }
-      if let Some(pos) = finder.find(buffer[..bytes_read].as_ref()) {
-        *boundary = initial_position + pos as u64;
-        break;
-      }
-      initial_position += window_size as u64;
-    }
-  }
-  Ok(())
-}
-
-fn _align_line_boundary(file: &mut File, boundary: u64, file_size: u64, window_size: usize) -> MyResult<u64> {
-  if boundary == 0 || boundary >= file_size {
-    return Ok(boundary);
-  }
-  file.seek(std::io::SeekFrom::Start(boundary - 1))?;
-  let mut previous = [0; 1];
-  file.read_exact(&mut previous)?;
-  if previous[0] == b'\n' {
-    return Ok(boundary);
-  }
-  file.seek(std::io::SeekFrom::Start(boundary))?;
-  let mut buffer = vec![0; window_size];
-  let bytes_read = file.read(&mut buffer)?;
-  if let Some(pos) = memchr::memchr(b'\n', &buffer[..bytes_read]) {
-    return Ok((boundary + pos as u64 + 1).min(file_size));
-  }
-  _align_utf8_boundary(file, boundary, file_size)
-}
-
-fn _file_contains(file: &mut File, finder: &memmem::Finder, chunk_size: usize, needle_len: usize) -> MyResult<bool> {
-  file.seek(std::io::SeekFrom::Start(0))?;
-  let overlap_len = needle_len.saturating_sub(1);
-  let mut overlap = Vec::new();
-  loop {
-    let mut buffer = vec![0; chunk_size];
-    let bytes_read = file.read(&mut buffer)?;
-    if bytes_read == 0 {
-      return Ok(false);
-    }
-    buffer.truncate(bytes_read);
-
-    if overlap.is_empty() {
-      if finder.find(&buffer).is_some() {
-        return Ok(true);
-      }
-    } else {
-      let mut combined = Vec::with_capacity(overlap.len() + buffer.len());
-      combined.extend_from_slice(&overlap);
-      combined.extend_from_slice(&buffer);
-      if finder.find(&combined).is_some() {
-        return Ok(true);
-      }
-    }
-
-    if overlap_len == 0 {
-      overlap.clear();
-    } else if buffer.len() >= overlap_len {
-      overlap = buffer[buffer.len() - overlap_len..].to_vec();
-    } else {
-      overlap.extend_from_slice(&buffer);
-      if overlap.len() > overlap_len {
-        overlap = overlap[overlap.len() - overlap_len..].to_vec();
-      }
-    }
-  }
-}
-
-fn _align_utf8_boundary(file: &mut File, mut boundary: u64, file_size: u64) -> MyResult<u64> {
-  if boundary == 0 || boundary >= file_size {
-    return Ok(boundary);
-  }
-  let mut buffer = [0; 4];
-  file.seek(std::io::SeekFrom::Start(boundary))?;
-  let bytes_read = file.read(&mut buffer)?;
-  for byte in buffer.iter().take(bytes_read) {
-    if byte & 0b1100_0000 != 0b1000_0000 {
-      return Ok(boundary);
-    }
-    boundary += 1;
-  }
-  Ok(boundary.min(file_size))
 }
 
 pub enum SplitChunk<'a> {
@@ -992,15 +800,18 @@ impl std::ops::Deref for SplitToken {
 ///
 /// If `special_tokens` is empty, returns a regex that matches nothing.
 pub fn create_special_token_regex(special_tokens: &[String]) -> Regex {
+  Regex::new(&special_token_pattern(special_tokens)).unwrap()
+}
+
+fn special_token_pattern(special_tokens: &[String]) -> String {
   if special_tokens.is_empty() {
-    return Regex::new("$^").unwrap(); // matches nothing
+    return "$^".to_string(); // matches nothing
   }
-  let pattern = special_tokens
+  special_tokens
     .iter()
     .map(|s| fancy_regex::escape(s).into_owned())
     .collect::<Vec<String>>()
-    .join("|");
-  Regex::new(&pattern).unwrap()
+    .join("|")
 }
 
 /// Split `text` into alternating regular chunks and exact special-token chunks.
@@ -1135,15 +946,13 @@ mod tests {
   #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
   #[test]
   fn known_simd_visitor_stops_after_unicode_bigram_callback_error() {
-    let pat = Regex::new(DEFAULT_PAT_STR).unwrap();
+    let pre = PreTokenizer::new(&[], None)
+      .with_unicode_bigrams(AHashSet::new())
+      .with_unicode_bigram_mixed_boundary(UnicodeBigramMixedBoundary::Split);
     let text = format!("{}你好世界 {}", "word ".repeat(16), "tail ".repeat(16));
-    let unicode_bigrams = AHashSet::new();
     let mut expected = Vec::new();
-    for_each_pretoken(
+    pre.for_each_shaped_word(
       &text,
-      &pat,
-      Some(&unicode_bigrams),
-      UnicodeBigramMixedBoundary::Split,
       |token| {
         expected.push(token);
         Ok(())
@@ -1154,11 +963,8 @@ mod tests {
 
     for stop_at in 1..=expected.len() {
       let mut actual = Vec::new();
-      let result = for_each_pretoken(
+      let result = pre.for_each_shaped_word(
         &text,
-        &pat,
-        Some(&unicode_bigrams),
-        UnicodeBigramMixedBoundary::Split,
         |token| {
           actual.push(token);
           if actual.len() == stop_at {
@@ -1418,7 +1224,7 @@ mod tests {
   }
 
   #[test]
-  fn test_unicode_bigram_count_scans_raw_text_without_crossing_eot() {
+  fn test_unicode_bigram_count_skips_special_tokens_and_unmeasured_scripts() {
     std::fs::create_dir_all("out/reports/smoke").ok();
     let path = std::path::Path::new("out/reports/smoke/unicode_bigram_raw.txt");
     std::fs::write(path, format!("ab你{DEFAULT_EOT}bc你好한글かな")).unwrap();
