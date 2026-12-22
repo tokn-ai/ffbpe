@@ -1,7 +1,7 @@
 """Compare split boundaries with the original stages in the model guide.
 
-These definitions run under Hugging Face Tokenizers, so Oniguruma handles
-word boundaries and quantifiers. ByteLevel remapping comes after the split.
+These definitions use Hugging Face Tokenizers with the original Oniguruma
+syntax for word boundaries and quantifiers. ByteLevel remapping comes later.
 """
 
 from collections import Counter
@@ -9,13 +9,32 @@ from pathlib import Path
 from unicodedata import normalize
 
 import pytest
-from tokenizers import Regex, pre_tokenizers as pt
+from tokenizers import Regex, Tokenizer, models, pre_tokenizers as pt
 
 from ffbpe import BpeEncoder, BpeTrainer, PreTokenizer, list_patterns, pat_str
 
 
 def isolated(expression: str) -> pt.Split:
-  return pt.Split(Regex(expression), behavior="isolated")
+  return pt.Split(Regex(expression, syntax="oniguruma"), behavior="isolated")
+
+
+def reference_words(pre_tokenizer: pt.PreTokenizer, text: str) -> Counter[str]:
+  # Tokenizers 1.0 exposes tokens after the model. A character BPE with no
+  # merges marks the last character of each pretoken without changing it.
+  suffix = "</w>"
+  tokens = (char + end for char in sorted(set(text)) for end in ("", suffix))
+  vocab = {token: i for i, token in enumerate(tokens)}
+  tokenizer = Tokenizer(models.BPE(vocab, [], end_of_word_suffix=suffix))
+  tokenizer.pre_tokenizer = pre_tokenizer
+  words = []
+  start = 0
+  for end, token in enumerate(tokenizer.compile().tokenize(text), 1):
+    assert token[0] == text[end - 1]
+    if token.endswith(suffix):
+      words.append(text[start:end])
+      start = end
+  assert start == len(text)
+  return Counter(words)
 
 
 # DeepSeek V4.1 Flash and ERNIE 5.5 Flash Preview share the final two stages.
@@ -57,6 +76,7 @@ def test_model_split_stages(name: str, stages: list[pt.PreTokenizer]) -> None:
   reference = pt.Sequence(stages)
   tokenizer = PreTokenizer([], pat_str=pat_str(name))
   for text in [
+    "", "a</w>🦀\x00x",
     "It's123中a!\n//e\u0301x  漢かな・カナ\r\n",
     "a  1234  1234a  1234_ \t  1234!  \t０００１２",
     "1234²  1234① 1234Ⅳ  1234Ⓐ  1234\u200d 1234\u0301",
@@ -64,7 +84,7 @@ def test_model_split_stages(name: str, stages: list[pt.PreTokenizer]) -> None:
     "a▁b  c\t d \n  e ",
     "foo " + "1２٣" * 170 + "4一",
   ]:
-    expected = Counter(word for word, _ in reference.pre_tokenize_str(text))
+    expected = reference_words(reference, text)
     assert tokenizer.get_words(text) == expected, (name, text)
 
 
@@ -98,7 +118,7 @@ def test_legacy_claude_uses_gpt2_after_caller_normalization() -> None:
   assert pre.get_words("Ａ") == {"Ａ": 1}
   for text in ["It’s ﬁne. ①", "I'm 中文123", "  １２  \n  "]:
     text = normalize("NFKC", text)
-    assert pre.get_words(text) == Counter(s for s, _ in reference.pre_tokenize_str(text))
+    assert pre.get_words(text) == reference_words(reference, text)
 
 
 def test_estimates_require_per_call_opt_in() -> None:

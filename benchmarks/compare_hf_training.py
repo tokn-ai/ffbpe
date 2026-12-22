@@ -7,13 +7,11 @@ import statistics
 import sys
 import time
 from collections.abc import Callable, Iterable, Sequence
+from importlib.metadata import distribution
 from pathlib import Path
 from typing import Any, cast
 
-from tokenizers import Tokenizer
-from tokenizers import models
-from tokenizers import pre_tokenizers
-from tokenizers import trainers
+from ffbpe_hf_training import train_byte_level
 
 from ffbpe import BpeTrainer
 from ffbpe import BoundaryMode
@@ -36,6 +34,22 @@ from common import write_report
 DEFAULT_WORDS = REPO_ROOT / "fixtures" / "_words.tinystories_sample_5M.json"
 DEFAULT_HOT_PAIR_WINDOW_SIZE = 4096
 SCRIPT_NAME = "compare_hf_training"
+
+
+def hf_training_metadata() -> dict[str, Any]:
+  package = distribution("ffbpe-hf-training")
+  # Recent maturin wheels record the resolved crate versions in their SBOM.
+  # Read the installed build, as the checkout's Cargo.lock can differ.
+  sbom = package.read_text("sboms/ffbpe-hf-training.cyclonedx.json")
+  components = json.loads(sbom)["components"] if sbom else []
+  return {
+    "version": package.version,
+    "trainer": "tk-train",
+    "crates": {
+      item["name"]: item["version"]
+      for item in components if item["name"] in {"tk-encode", "tk-train", "bitcannon"}
+    },
+  }
 
 
 def bytes_to_unicode() -> dict[int, str]:
@@ -111,23 +125,9 @@ def train_unitoken_from_counter(
   return unitoken_result(trainer)
 
 
-def train_hugging_face(words: Sequence[tuple[str, int]], vocab_size: int) -> dict[str, Any]:
-  tokenizer = Tokenizer(models.BPE())
-  tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
-  trainer = trainers.BpeTrainer(
-    vocab_size=vocab_size,
-    special_tokens=SPECIAL_TOKENS,
-    initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
-  )
-  tokenizer.train_from_iterator(
-    expanded_words(words),
-    trainer=trainer,
-    length=sum(freq for _, freq in words),
-  )
-  return {
-    "vocab": tokenizer.get_vocab(),
-    "vocab_size": tokenizer.get_vocab_size(),
-  }
+def train_hugging_face(source: Iterable[str], vocab_size: int) -> dict[str, Any]:
+  vocab = train_byte_level(source, vocab_size, SPECIAL_TOKENS)
+  return {"vocab": vocab, "vocab_size": len(vocab)}
 
 
 def iter_text_segments(path: Path, segments: Sequence[tuple[int, int]]) -> Iterable[str]:
@@ -191,31 +191,6 @@ def train_unitoken_from_text(
   return train_result
 
 
-def train_hugging_face_from_text(
-  path: Path,
-  vocab_size: int,
-  *,
-  chunk_bytes: int | None,
-  segments: Sequence[tuple[int, int]] | None,
-) -> dict[str, Any]:
-  tokenizer = Tokenizer(models.BPE())
-  tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
-  trainer = trainers.BpeTrainer(
-    vocab_size=vocab_size,
-    special_tokens=SPECIAL_TOKENS,
-    initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
-  )
-  iterator = iter_text_segments(path, segments) if segments is not None else iter_text_chunks(path, chunk_bytes or 1)
-  tokenizer.train_from_iterator(
-    iterator,
-    trainer=trainer,
-  )
-  return {
-    "vocab": tokenizer.get_vocab(),
-    "vocab_size": tokenizer.get_vocab_size(),
-  }
-
-
 def time_call(label: str, fn: Callable[[], dict[str, Any]], repeats: int) -> dict[str, Any]:
   samples = []
   result = None
@@ -265,7 +240,7 @@ def run_words(args: argparse.Namespace) -> dict[str, Any]:
     unitoken["bigram_frequency_guard"] = guard
   hf = time_call(
     "huggingface.train",
-    lambda: train_hugging_face(words, args.vocab_size),
+    lambda: train_hugging_face(expanded_words(words), args.vocab_size),
     args.repeats,
   )
 
@@ -284,7 +259,7 @@ def run_words(args: argparse.Namespace) -> dict[str, Any]:
       notes=[
         "Unitoken receives compressed (word, frequency) pairs.",
         "Unitoken bounds persistent pair occurrence postings with the configured hot-pair window.",
-        "Hugging Face receives an expanded iterator of repeated words because the Python tokenizers API does not accept compressed counts.",
+        "Hugging Face tk-train receives an expanded iterator of repeated words.",
         "Use raw_text_unitoken_vs_hf for end-to-end implementation comparison.",
       ],
     ),
@@ -358,11 +333,10 @@ def run_text(args: argparse.Namespace) -> dict[str, Any]:
   )
   hf = time_call(
     "huggingface.raw_train",
-    lambda: train_hugging_face_from_text(
-      args.text,
+    lambda: train_hugging_face(
+      iter_text_segments(args.text, hf_segments) if hf_segments is not None
+      else iter_text_chunks(args.text, args.hf_chunk_bytes),
       args.vocab_size,
-      chunk_bytes=args.hf_chunk_bytes,
-      segments=hf_segments,
     ),
     args.repeats,
   )
@@ -444,6 +418,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.error("--hf-chunk-bytes must be at least 1")
 
   results = run_text(args) if args.text else run_words(args)
+  results["metadata"]["packages"]["ffbpe-hf-training"] = hf_training_metadata()
   rendered = json.dumps(results, indent=2)
   if not args.quiet:
     print(rendered)

@@ -192,9 +192,8 @@ raw_text_unitoken_vs_hf
 ```
 
 Use `fixed_words_unitoken_training_core_profile` to isolate the FFBPE trainer
-changes against a compressed `(word, frequency)` inventory. Hugging Face does
-not receive that same compressed representation through the Python API; reports
-with `hf_expanded_iterator` explicitly expand counts into repeated words.
+changes against a compressed `(word, frequency)` inventory. Reports with
+`hf_expanded_iterator` expand counts into repeated words for Hugging Face.
 
 Use `raw_text_unitoken_trainer_profile` to profile FFBPE end-to-end training
 from raw text. Use `raw_text_unitoken_vs_hf` for end-to-end implementation
@@ -222,10 +221,13 @@ The generated `_words.json` is written directly by Rust without constructing a
 Python dictionary. Reload it with `pretokenizer.load_word_counter(path)` and
 pass it to `trainer.add_word_counter(counter)` for native training ingestion.
 
-Example training comparison:
+Run `uv sync --dev` to build the Hugging Face training binding. See the
+[comparison methodology](../BENCHMARKS.md#comparison-with-hugging-face-tokenizers)
+for input handling and timing differences from the older Python trainer.
+To compare raw training on the sample, run
 
 ```bash
-python benchmarks/compare_hf_training.py \
+uv run python benchmarks/compare_hf_training.py \
   --text out/data/fineweb2/fineweb2_1GiB.txt \
   --boundary eot \
   --vocab-size 10000 \

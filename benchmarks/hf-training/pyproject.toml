@@ -1,0 +1,11 @@
+[project]
+name = "ffbpe-hf-training"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[build-system]
+requires = ["maturin>=1.10,<2"]
+build-backend = "maturin"
+
+[tool.uv]
+cache-keys = [{file = "pyproject.toml"}, {file = "Cargo.toml"}, {file = "src/**/*.rs"}]

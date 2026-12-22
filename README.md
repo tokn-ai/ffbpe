@@ -439,7 +439,7 @@ Useful entry points:
 - `cargo test -p ffbpe-pat`
 - `cargo bench -p ffbpe-pat --bench scan`
 - `python benchmarks/compare_tiktoken.py`
-- `python benchmarks/compare_hf_training.py`
+- `uv run python benchmarks/compare_hf_training.py --dataset-name tinystories-words`
 - `cargo bench --bench regression -- suite smoke`
 - `cargo bench --bench regression -- suite 64mib --check`
 
