@@ -22,6 +22,7 @@ from common import duration_summary
 from common import load_words
 from common import load_word_inventory_manifest
 from common import resolve_report_path
+from common import timed_steps
 from common import word_inventory_manifest_path
 from common import write_report
 
@@ -99,12 +100,8 @@ def profile_training_core(
 
   step_times = []
   training_rss_samples = [rss_after_init_training_bytes]
-  while trainer.vocab_size < vocab_size:
-    started = time.perf_counter()
-    next_vocab_size = trainer.step()
-    step_times.append(time.perf_counter() - started)
-    if next_vocab_size is None:
-      break
+  for elapsed in timed_steps(trainer, vocab_size):
+    step_times.append(elapsed)
     if len(step_times) % bucket_size == 0:
       training_rss_samples.append(current_rss_bytes())
   training_rss_samples.append(current_rss_bytes())

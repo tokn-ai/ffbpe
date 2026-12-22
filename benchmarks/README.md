@@ -60,6 +60,27 @@ suite's `--unicode-bigrams` option.
 It is the raw-file path; Python `Source.scan()`, Parquet/SQL decoding, and
 Python-to-Rust prefetch require a separate source benchmark.
 
+To compare Unicode bigram shaping across PAT families, run
+
+```bash
+for pattern in kimi-k2 qwen4 deepseek-v3 gemma-4
+do
+  uv run python benchmarks/unicode_bigram_split.py \
+    --text fixtures/TinyStories_all_data_zh_1M-sample.txt \
+    --dataset-name zh --config-name "$pattern" --pattern "$pattern" \
+    --top-k 100000 --min-freq 16 --unit unicode --vocab-size 1000
+done
+```
+
+Each report compares both inventories under one PAT, including distinct
+word counts, UTF-8 bytes and maximum word length. With `--vocab-size` it
+also reports trainer time and capacity-based estimates of persistent
+allocations after initialization and training. The two runs use the same
+target and continue past the cutoff to measure costs. Check the reported
+final merge frequency before using the selected pairs for training.
+Repeat with mixed scripts such as `中한` and `東京` to expose differences in
+which pairs each family can retain.
+
 To compare every family in `ffbpe_pat::Pattern::ALL` and a fixed custom
 pattern against direct `fancy-regex` matching on the checked-in English
 and Chinese fixtures, run

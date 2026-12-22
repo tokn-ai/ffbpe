@@ -6,12 +6,17 @@ import platform
 import statistics
 import subprocess
 import sys
+import time
 from argparse import ArgumentParser
 from argparse import Namespace
+from collections.abc import Iterator
 from datetime import UTC
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+  from ffbpe import BpeTrainer
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -146,6 +151,20 @@ def percentile(values: list[float] | tuple[float, ...], q: float) -> float | Non
     return values[0]
   index = round((len(values) - 1) * q)
   return sorted(values)[index]
+
+
+def timed_steps(trainer: BpeTrainer, vocab_size: int) -> Iterator[float]:
+  """Measure completed manual steps, including runs that exhaust a small inventory."""
+  while trainer.vocab_size < vocab_size:
+    started = time.perf_counter()
+    try:
+      trainer.step()
+    except RuntimeError as error:
+      # The Python step API reports an exhausted pair queue as TrainStep.
+      if str(error) != "No more step could be performed":
+        raise
+      return
+    yield time.perf_counter() - started
 
 
 def duration_summary(values: list[float] | tuple[float, ...]) -> dict[str, Any]:

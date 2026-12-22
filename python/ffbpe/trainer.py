@@ -99,6 +99,11 @@ class BpeTrainer:
     return None if stats is None else dict(stats)
 
   @property
+  def memory_usage(self) -> dict[str, int]:
+    """Return capacity-based estimates for persistent trainer allocations."""
+    return dict(self._trainer.memory_usage)
+
+  @property
   def unit(self) -> Unit:
     """Primary segmentation unit used by this trainer."""
     return self._unit

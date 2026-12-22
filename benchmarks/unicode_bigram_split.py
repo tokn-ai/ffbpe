@@ -14,35 +14,20 @@ from ffbpe import BoundaryMode
 from ffbpe import PreTokenizer
 from ffbpe import Unit
 from ffbpe import UnicodeBigramMixedBoundary
+from ffbpe import pat_str
 
 from common import DEFAULT_CHUNK_SIZE
 from common import SPECIAL_TOKENS
 from common import add_report_args
 from common import benchmark_metadata
+from common import duration_summary
 from common import resolve_report_path
+from common import timed_steps
 from common import write_word_inventory_manifest
 from common import write_report
 
 
 SCRIPT_NAME = "unicode_bigram_split"
-
-
-def duration_summary(values: Sequence[float]) -> dict[str, Any]:
-  if not values:
-    return {
-      "count": 0,
-      "total_s": 0.0,
-      "min_s": None,
-      "median_s": None,
-      "max_s": None,
-    }
-  return {
-    "count": len(values),
-    "total_s": sum(values),
-    "min_s": min(values),
-    "median_s": statistics.median(values),
-    "max_s": max(values),
-  }
 
 
 def word_length_summary(words: dict[str, int]) -> dict[str, Any]:
@@ -68,6 +53,7 @@ def inventory_summary(words: dict[str, int]) -> dict[str, Any]:
   singleton_count = sum(1 for freq in frequencies if freq == 1)
   return {
     "unique_words": len(words),
+    "unique_word_bytes": sum(len(word.encode("utf-8")) for word in words),
     "occurrences": sum(frequencies),
     "singleton_count": singleton_count,
     "singleton_ratio": singleton_count / len(words) if words else None,
@@ -93,20 +79,17 @@ def train_unitoken(words: dict[str, int], vocab_size: int, unit: Unit) -> dict[s
   started = time.perf_counter()
   trainer.init_training()
   init_training_s = time.perf_counter() - started
+  initial_bytes = trainer.memory_usage["estimated_persistent_bytes"]
 
-  step_times = []
-  while trainer.vocab_size < vocab_size:
-    started = time.perf_counter()
-    next_vocab_size = trainer.step()
-    step_times.append(time.perf_counter() - started)
-    if next_vocab_size is None:
-      break
+  step_times = list(timed_steps(trainer, vocab_size))
 
   return {
     "vocab_size": trainer.vocab_size,
     "final_merge_freq": trainer.last_merge_freq,
     "add_words_s": add_words_s,
     "init_training_s": init_training_s,
+    "estimated_bytes_after_init": initial_bytes,
+    "estimated_bytes_after_training": trainer.memory_usage["estimated_persistent_bytes"],
     "step_summary": duration_summary(step_times),
     "total_train_s": add_words_s + init_training_s + sum(step_times),
   }
@@ -121,6 +104,7 @@ def collect_words(pretokenizer: PreTokenizer, path: Path, chunk_size: int, bound
 def main(argv: Sequence[str] | None = None) -> int:
   parser = argparse.ArgumentParser(description="Experiment with Unicode bigram pre-splitting.")
   parser.add_argument("--text", type=Path, required=True)
+  parser.add_argument("--pattern", default="gpt2", help="Verified PAT family or model name.")
   parser.add_argument("--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE)
   parser.add_argument("--boundary", choices=["auto", "eot", "line", "utf8"], default="auto")
   parser.add_argument("--top-k", type=int, default=100_000)
@@ -142,7 +126,14 @@ def main(argv: Sequence[str] | None = None) -> int:
   boundary = cast(BoundaryMode, args.boundary)
   unit = cast(Unit, args.unit)
   unicode_bigram_mixed_boundary = cast(UnicodeBigramMixedBoundary, args.unicode_bigram_mixed_boundary)
-  base = PreTokenizer(SPECIAL_TOKENS, SPECIAL_TOKENS[0])
+  try:
+    pattern = pat_str(args.pattern)
+  except ValueError as error:
+    parser.error(str(error))
+  base = PreTokenizer(
+    SPECIAL_TOKENS, SPECIAL_TOKENS[0], pat_str=pattern,
+    unicode_bigram_mixed_boundary=unicode_bigram_mixed_boundary,
+  )
 
   started = time.perf_counter()
   bigram_selection = base.select_unicode_bigrams_from_file(
@@ -168,12 +159,7 @@ def main(argv: Sequence[str] | None = None) -> int:
   }
 
   baseline_words, baseline_pretokenize_s = collect_words(base, args.text, args.chunk_size, boundary)
-  split = PreTokenizer(
-    SPECIAL_TOKENS,
-    SPECIAL_TOKENS[0],
-    unicode_bigrams=unicode_bigrams,
-    unicode_bigram_mixed_boundary=unicode_bigram_mixed_boundary,
-  )
+  split = base.with_unicode_bigrams(unicode_bigrams)
   split_words, split_pretokenize_s = collect_words(split, args.text, args.chunk_size, boundary)
   words_manifest = None
   if args.save_words:
@@ -189,7 +175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
       pretokenizer={
         "special_tokens": SPECIAL_TOKENS,
         "end_of_text": SPECIAL_TOKENS[0],
-        "pat_str": "default",
+        "pat_str": pattern,
         "chunk_size": args.chunk_size,
         "boundary": boundary,
         "unicode_bigram_mixed_boundary": unicode_bigram_mixed_boundary,
@@ -215,6 +201,8 @@ def main(argv: Sequence[str] | None = None) -> int:
       "input_kind": "raw_text",
       "text": str(args.text),
       "text_bytes": args.text.stat().st_size,
+      "pattern": args.pattern,
+      "pat_str": pattern,
       "chunk_size": args.chunk_size,
       "boundary": boundary,
       "unit": unit,
