@@ -71,10 +71,15 @@ pub(super) fn ernie55_end(text: &str, start: usize) -> usize {
 
 fn non_number_end(text: &str, start: usize, first: char) -> usize {
   let after = start + first.len_utf8();
-  if first.is_ascii_punctuation() {
+  if first.is_ascii() && !matches!(first, '\r' | '\n') {
     let end = ascii::scan_letters(text.as_bytes(), after);
-    if end > after {
-      return end;
+    if end > after || first.is_ascii_alphabetic() {
+      // The punctuation-prefixed rule is strictly ASCII. Ordinary words may
+      // continue into non-Han/kana letters and marks after the ASCII run.
+      if first.is_ascii_punctuation() || end == text.len() || text.as_bytes()[end].is_ascii() {
+        return end;
+      }
+      return scan_while(text, end, |ch| !is_han_kana(ch) && is_word(ch));
     }
   }
 
@@ -197,6 +202,7 @@ mod tests {
     for text in [
       "",
       "1234567 01020304/１２３４５",
+      " alphabetΔeta cafe\u{301} #alphabetΔeta asciiかな\r\nword",
       "a½①²ⅢⅣ12３۴〇②00001ⅢⅣb",
       "  ②②②②  \t0012345中\u{3040}かな・カナ\r\n",
       "\0\0\u{200d}a\x0012345\0\u{200d}\u{200d}👩‍💻\u{e000}\u{e000}",
@@ -218,6 +224,7 @@ mod tests {
     for text in [
       "",
       "_parseHTTPΔ \t#Word变量12345かな・カナ\r\n",
+      " alphabetΔeta cafe\u{301} #alphabetΔeta asciiかな\r\nword",
       "  ①②③Ⅳ   一二三  １２３４\r\n \t中文",
       "a龥龦𠀀中\u{301}b\u{3099}・゛゜\n゠!!\r\n",
       "\u{3040}\u{3097}\u{3098}字\u{3097}\u{3098}\u{3099}x",
