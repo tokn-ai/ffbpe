@@ -10,6 +10,8 @@ import {
   FFBPE as CoreFFBPE,
   PreTokenizer,
   WordCounter,
+  listPatterns,
+  patStr,
   trainBpe,
 } from "./core.js"
 import type { NodeRuntime, PretrainedFiles } from "./types.js"
@@ -66,6 +68,8 @@ export {
   FFBPE,
   PreTokenizer,
   WordCounter,
+  listPatterns,
+  patStr,
   trainBpe,
 }
 export type * from "./types.js"

@@ -15,7 +15,6 @@ use crate::{
   bigram::VocabBigramIndex,
   bpe::Freq,
 };
-use ffbpe_pat::Pattern as KnownPattern;
 
 /// Unicode bigrams retained by a frequency selection and its effective boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,11 +28,56 @@ pub struct UnicodeBigramSelection {
 }
 
 pub use ffbpe_pat::{
+  Pattern as KnownPattern,
+  PatternMapping,
+  CLAUDE_LEGACY_PATTERN as CLAUDE_LEGACY_PAT_STR,
   CL100K_PATTERN as CL100K_PAT_STR,
+  COMMAND_A_PLUS_PATTERN as COMMAND_A_PLUS_PAT_STR,
+  DEEPSEEK_V3_PATTERN as DEEPSEEK_V3_PAT_STR,
+  ERNIE55_PATTERN as ERNIE55_PAT_STR,
   GPT2_PATTERN as DEFAULT_PAT_STR,
+  KIMI_K2_PATTERN as KIMI_K2_PAT_STR,
+  LING_PATTERN as LING_PAT_STR,
+  LLAMA3_PATTERN as LLAMA3_PAT_STR,
+  MINICPM5_PATTERN as MINICPM5_PAT_STR,
   O200K_PATTERN as O200K_PAT_STR,
+  QWEN2_PATTERN as QWEN2_PAT_STR,
+  QWEN35_PATTERN as QWEN35_PAT_STR,
   R50K_PATTERN as R50K_PAT_STR,
+  SPACE_SUFFIX_PATTERN as SPACE_SUFFIX_PAT_STR,
+  TEKKEN_PATTERN as TEKKEN_PAT_STR,
+  TEKKEN_V15_PATTERN as TEKKEN_V15_PAT_STR,
 };
+
+/// List verified model and PAT names with their canonical split rules.
+pub fn list_patterns() -> BTreeMap<&'static str, &'static str> {
+  list_patterns_with_experimental(false)
+}
+
+/// Include estimated model mappings only when explicitly requested.
+pub fn list_patterns_with_experimental(include_experimental: bool) -> BTreeMap<&'static str, &'static str> {
+  PatternMapping::iter(include_experimental)
+    .map(|(name, mapping)| (name, mapping.family))
+    .collect()
+}
+
+/// Resolve a PAT name or model alias to the regex accepted by
+/// [`PreTokenizer::try_new`]. This selects only pretoken boundaries.
+pub fn pat_str(name: &str) -> MyResult<&'static str> {
+  pat_str_with_experimental(name, false)
+}
+
+/// Resolve a verified rule, or a model estimate if explicitly enabled.
+pub fn pat_str_with_experimental(name: &str, include_experimental: bool) -> MyResult<&'static str> {
+  let mapping = PatternMapping::lookup(name, true)
+    .ok_or_else(|| MyError::SpecError(format!("Unknown pretokenizer pattern: {name:?}")))?;
+  if mapping.experimental && !include_experimental {
+    return Err(MyError::SpecError(format!(
+      "The pattern for {name:?} is experimental. Explicitly enable experimental mappings to use this estimate."
+    )));
+  }
+  Ok(mapping.regex)
+}
 
 lazy_static! {
   /// Compiled fallback and correctness oracle for [`DEFAULT_PAT_STR`].
@@ -291,8 +335,8 @@ impl PreTokenizer {
   ///
   /// This applies only `re_pat`: special-token recognition, retained Unicode
   /// bigram splitting, and model-vocabulary bigram splitting are intentionally
-  /// excluded. Known GPT-2/r50k, cl100k, and o200k patterns use built-in scalar
-  /// scanners; custom patterns continue to use `fancy-regex`.
+  /// excluded. Recognized expressions use built-in scanners. Other patterns
+  /// continue to use `fancy-regex`.
   pub fn for_each_pretoken<'a>(
     &self,
     text: &'a str,
@@ -1069,33 +1113,22 @@ mod tests {
   }
 
   fn known_patterns() -> Vec<Regex> {
-    [
-      DEFAULT_PAT_STR,
-      R50K_PAT_STR,
-      CL100K_PAT_STR,
-      O200K_PAT_STR,
-    ]
-    .into_iter()
-    .map(|pattern| Regex::new(pattern).unwrap())
-    .collect()
+    KnownPattern::ALL.into_iter()
+      .map(|pattern| Regex::new(pattern.regex()).unwrap())
+      .collect()
   }
 
   #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
   #[test]
   fn known_simd_visitor_matches_regex() {
     let text = format!("{}'ll {}你好", "a".repeat(64), "!?word ".repeat(32));
-    for pattern in [
-      DEFAULT_PAT_STR,
-      R50K_PAT_STR,
-      CL100K_PAT_STR,
-      O200K_PAT_STR,
-    ] {
-      let pre_tokenizer = PreTokenizer::try_new(&[], None, Some(pattern)).unwrap();
+    for pattern in known_patterns() {
+      let pre_tokenizer = PreTokenizer::try_new(&[], None, Some(pattern.as_str())).unwrap();
       let mut actual = Vec::new();
       pre_tokenizer
         .for_each_pretoken(&text, |token| actual.push(token))
         .unwrap();
-      assert_eq!(actual, reference_tokens(&Regex::new(pattern).unwrap(), &text));
+      assert_eq!(actual, reference_tokens(&pattern, &text));
     }
   }
 

@@ -565,6 +565,24 @@ pub use crate::pretokenizer::PreTokenizer;
 #[pymodule_export]
 pub use crate::counter::{BigramCounter, WordCounter};
 
+/// Return the pretokenization regex for a known pattern or model name.
+///
+/// Pass the result as `pat_str` to a pretokenizer or encoder. This lookup
+/// does not load a vocabulary, merge rules, or special tokens. Set
+/// `experimental=True` to allow unverified model estimates.
+#[pyfunction]
+#[pyo3(signature = (name, *, experimental=false))]
+pub fn pat_str(name: &str, experimental: bool) -> PyResult<&'static str> {
+  crate::pretokenizer::pat_str_with_experimental(name, experimental).map_err(map_model_error)
+}
+
+/// Return model names and PAT families. Estimates require `experimental=True`.
+#[pyfunction]
+#[pyo3(signature = (*, experimental=false))]
+pub fn list_patterns(experimental: bool) -> std::collections::BTreeMap<&'static str, &'static str> {
+  crate::pretokenizer::list_patterns_with_experimental(experimental)
+}
+
 #[pymethods]
 impl PreTokenizer {
   #[new]

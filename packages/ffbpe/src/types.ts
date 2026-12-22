@@ -4,6 +4,11 @@ export type InitialAlphabet = "raw" | "byte_level"
 export type TieBreak = "smallest_pair_id" | "largest_content"
 export type UnicodeBigramMixedBoundary = "keep" | "split"
 
+export interface PatternOptions {
+  /** Include unverified estimates for models without a published split rule. */
+  experimental?: boolean
+}
+
 export interface PreTokenizerOptions {
   eot_token?: string | null
   pat_str?: string | null

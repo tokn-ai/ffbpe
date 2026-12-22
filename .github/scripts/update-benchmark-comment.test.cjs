@@ -58,7 +58,11 @@ function writeScanReport(root, side, multiplier, options = {}) {
     simdFeatureEnabled = false,
   } = options;
   const samples = [];
-  for (const patternName of ['gpt2', 'r50k', 'cl100k', 'o200k', 'unknown']) {
+  for (const patternName of [
+    'gpt2', 'r50k', 'cl100k', 'o200k', 'llama3', 'qwen2', 'qwen3.5',
+    'tekken', 'kimi-k2', 'deepseek-v3', 'tekken-v15', 'command-a-plus',
+    'ernie-5.5-flash-preview', 'minicpm5', 'ling-3.2-flash', 'space-suffix', 'unknown',
+  ]) {
     for (const datasetName of ['english', 'chinese']) {
       const datasetDispatchMultiplier = simdFeatureEnabled
         && datasetName === 'chinese'
@@ -216,10 +220,15 @@ test('buildComment renders a comparable trainer delta with legacy BBPE defaults'
       /\| PR \| `simd` enabled, AVX2 available \|/,
     );
     assert.match(comment, /1\.0 MiB per corpus/);
-    assert.match(
-      comment,
-      /ASCII-led GPT-2, r50k, cl100k, and o200k inputs; Chinese rows are scalar controls/,
-    );
+    assert.match(comment, /Chinese rows are scalar controls/);
+    assert.match(comment, /DeepSeek V3–V4.1 .* — english/);
+    assert.match(comment, /Mistral Large 4 .* — english/);
+    assert.match(comment, /Command A\+ .* — english/);
+    const simd = comment.split('### Optional SIMD pattern scan')[1];
+    assert.doesNotMatch(simd, /DeepSeek V3|Mistral Large 4|Command A|ERNIE|Gemma 4|MiniCPM|unknown fallback/);
+    for (const label of ['GLM 5.3', 'Grok 2 / MiMo 2.6', 'Qwen 3.5–4', 'Nemotron 3.5 Lightning', 'Kimi K2–K3.1 Pro', 'Ring 2.6']) {
+      assert.ok(simd.includes(`${label} — english`));
+    }
     assert.match(
       comment,
       /GPT-2 — english \| 0\.88 ms \| 0\.97 ms \| \+10\.0% \| 1\.25×/,

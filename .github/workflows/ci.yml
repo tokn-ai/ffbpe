@@ -72,6 +72,10 @@ jobs:
         run: |
           uv sync --all-extras --dev
 
+      - name: Verify model pretokenization patterns
+        if: matrix.python-version == '3.13'
+        run: uv run python -m pytest -q tests/test_model_patterns.py
+
       - name: Build
         run: uv build
 

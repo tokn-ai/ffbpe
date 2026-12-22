@@ -3,6 +3,7 @@ name = "ffbpe"
 version = "0.1.10"
 description = "Unicode-aware, streaming BPE training and tiktoken-compatible encoding"
 readme = "README.md"
+license-files = ["LICENSE", "crates/ffbpe-pat/LICENSE-*"]
 requires-python = ">=3.11"
 dependencies = [
   "numpy>=1.26",
@@ -20,15 +21,22 @@ dev = [
   "pytest>=9.0.3",
   "requests>=2.32.5",
   "tiktoken>=0.12.0",
-  "tokenizers>=0.22.1",
+  # Parity tests and benchmarks use pre_tokenize_str and trainers, removed in 1.0.
+  "tokenizers>=0.22.1,<1",
 ]
 docs = [
   "mkdocs-material>=9.6,<10",
-  "mkdocstrings[python]>=0.29,<1",
+  "mkdocstrings[python]>=1.0.7,<2",
 ]
 
 [tool.uv]
-cache-keys = [{file = "pyproject.toml"}, {file = "Cargo.toml"}, {file = "src/**/*.rs"}]
+cache-keys = [
+  {file = "pyproject.toml"},
+  {file = "Cargo.toml"},
+  {file = "src/**/*.rs"},
+  {file = "crates/ffbpe-pat/Cargo.toml"},
+  {file = "crates/ffbpe-pat/src/**/*.rs"},
+]
 
 [build-system]
 requires = ["maturin>=1.5,<2.0"]

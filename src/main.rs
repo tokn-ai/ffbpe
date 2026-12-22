@@ -1,14 +1,17 @@
 #[macro_use]
 extern crate tracing;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use indicatif::ProgressBar;
 use std::{
   collections::BTreeMap, fs, io::BufReader, path::{Path, PathBuf}
 };
 
 use ffbpe::{
-  bpe::{BpeEncoder, BpeTrainer, CharIdx, CharSplit, Character, Idx, encoder::BpeBuilder}, pretokenizer::{BoundaryMode, ChunkHint, ChunkOptions, PreTokenizer, save_words, sort_words}, spec::{Spec, gpt2::Gpt2Spec, unitoken::UnitokenSpec}, traits::{CanEncode, CanTrain, Encode, Train}
+  bpe::{BpeEncoder, BpeTrainer, CharIdx, CharSplit, Character, Idx, encoder::BpeBuilder},
+  pretokenizer::{BoundaryMode, ChunkHint, ChunkOptions, PatternMapping, PreTokenizer, save_words, sort_words},
+  spec::{Spec, gpt2::Gpt2Spec, unitoken::UnitokenSpec},
+  traits::{CanEncode, CanTrain, Encode, Train},
 };
 
 mod _metrics;
@@ -24,30 +27,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+  /// List model names and their PAT families, optionally filtered by name.
+  Patterns {
+    filter: Option<String>,
+    /// Include estimates and display each mapping's verification status.
+    #[arg(long)]
+    experimental: bool,
+  },
   Train(TrainArgs),
   Encode(EncodeArgs),
   #[cfg(feature = "plot")]
   Plot(PlotArgs),
-}
-
-impl Commands {
-  fn verbose(&self) -> u8 {
-    match self {
-      Commands::Train(args) => args.verbose,
-      Commands::Encode(args) => args.verbose,
-      #[cfg(feature = "plot")]
-      Commands::Plot(args) => args.verbose,
-    }
-  }
-
-  fn input_file(&self) -> &PathBuf {
-    match self {
-      Commands::Train(args) => &args.input_file,
-      Commands::Encode(args) => &args.input_file,
-      #[cfg(feature = "plot")]
-      Commands::Plot(args) => &args.input_file,
-    }
-  }
 }
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]
@@ -141,8 +131,41 @@ impl SpecOutput {
   }
 }
 
+#[derive(clap::Args)]
+struct PatternArgs {
+  /// PAT family or model alias. Use the same rule for training and encoding.
+  #[arg(long, default_value = "gpt2")]
+  pat: String,
+  /// Allow an unverified model estimate for --pat.
+  #[arg(long)]
+  experimental: bool,
+}
+
+impl PatternArgs {
+  fn resolve(&self) -> Result<PatternMapping, clap::Error> {
+    let invalid = |message: String| {
+      Cli::command().error(clap::error::ErrorKind::InvalidValue, message)
+    };
+    let name = &self.pat;
+    let mapping = PatternMapping::lookup(name, true).ok_or_else(|| {
+      invalid(format!("unknown pattern {name:?}. Run 'ffbpe patterns' for model names."))
+    })?;
+    if mapping.experimental && !self.experimental {
+      return Err(invalid(format!(
+        "{name:?} has only an estimated split rule. Pass --experimental to use it."
+      )));
+    }
+    if mapping.experimental {
+      warn!("Using experimental PAT {} for {name}. Model token counts may differ.", mapping.family);
+    }
+    Ok(mapping)
+  }
+}
+
 #[derive(Parser)]
 struct TrainArgs {
+  #[command(flatten)]
+  pattern: PatternArgs,
   #[arg(short, long, action = clap::ArgAction::Count)]
   verbose: u8,
   #[arg(short, long = "out", default_value = "out/models")]
@@ -171,6 +194,8 @@ struct TrainArgs {
 
 #[derive(Parser)]
 struct EncodeArgs {
+  #[command(flatten)]
+  pattern: PatternArgs,
   #[arg(short, long, action = clap::ArgAction::Count)]
   verbose: u8,
   #[arg(short, long = "out", default_value = "out/encoded")]
@@ -208,21 +233,30 @@ struct PlotArgs {
   input_file: PathBuf,
 }
 
-fn _pretokenize<P1: AsRef<Path>, P2: AsRef<Path>>(output: P1, input: P2, options: ChunkOptions, special_tokens: Vec<String>) -> BTreeMap<String, i64> {
-  if output.as_ref().exists() {
-    info!("pretokenize file already exists, loading from {}", output.as_ref().display());
+fn _pretokenize(
+  words_dir: &Path, input: &Path, options: ChunkOptions,
+  special_tokens: &[String], pat: PatternMapping,
+) -> BTreeMap<String, i64> {
+  // Preserve the original default cache. Aliases of a PAT share one inventory.
+  let output = match pat.family {
+    "gpt2" => words_dir.join("_words.json"),
+    family => words_dir.join(format!("_words.{family}.json")),
+  };
+  if output.exists() {
+    info!("pretokenize file already exists, loading from {}", output.display());
     let buffered = BufReader::new(fs::File::open(output).expect("open _words file"));
     let result = serde_json::from_reader(buffered).expect("serde_json _words file");
     return result;
   }
-  let split_special_token = special_tokens.get(0).cloned();
-  let pre = PreTokenizer::new(&special_tokens, split_special_token.as_deref());
+  let pre = PreTokenizer::try_new(
+    special_tokens, special_tokens.first().map(String::as_str), Some(pat.regex),
+  ).expect("built-in PAT must be valid");
 
-  let words = pre.get_words_from_file_with_options(&input, options).unwrap();
+  let words = pre.get_words_from_file_with_options(input, options).unwrap();
 
   debug!("Sort words");
   let sorted_words = sort_words(&words);
-  debug!("Save words to {}", output.as_ref().display());
+  debug!("Save words to {}", output.display());
   let words_file = fs::File::create(output).unwrap();
   save_words(std::io::BufWriter::new(words_file), &sorted_words).unwrap();
   words
@@ -280,6 +314,7 @@ pub fn _bpe_save_train<C, I>(
 }
 
 pub struct BpeTrainParams {
+  pub pat: PatternMapping,
   pub input_path: PathBuf,
   pub vocab_size: u32,
   pub chunk_options: ChunkOptions,
@@ -292,6 +327,7 @@ pub struct BpeTrainParams {
 }
 
 fn bpe_train(BpeTrainParams{
+  pat,
   input_path,
   vocab_size,
   chunk_options,
@@ -315,10 +351,11 @@ fn bpe_train(BpeTrainParams{
   let words_dir = data_dir.join(file_stem);
   fs::create_dir_all(&words_dir).expect("Failed to create words output directory");
   let words = _pretokenize(
-    words_dir.join("_words.json"),
+    &words_dir,
     &input_path,
     chunk_options,
-    special_tokens.clone(),
+    &special_tokens,
+    pat,
   );
 
   match spec {
@@ -344,6 +381,7 @@ fn bpe_train(BpeTrainParams{
 }
 
 pub struct BpeEncoderParams {
+  pub pat: PatternMapping,
   pub input_path: PathBuf,
   pub vocab_path: PathBuf,
   pub merges_path: PathBuf,
@@ -356,6 +394,7 @@ pub struct BpeEncoderParams {
 }
 
 fn bpe_encode<C>(BpeEncoderParams {
+  pat,
   input_path,
   vocab_path,
   merges_path,
@@ -374,6 +413,7 @@ where
     .load_merges_file(merges_path, spec).unwrap()
     .load_vocab_file(vocab_path, spec).unwrap()
     .set_special_tokens(special_tokens)
+    .set_pat_str(Some(pat.regex.to_owned()))
     .set_vocab_size(vocab_size)
     .set_split_on_vocab_bigrams(split_on_vocab_bigrams)
     .build(spec).unwrap();
@@ -400,6 +440,7 @@ fn lines_of(s: &str) -> Vec<String> {
 }
 
 fn run_train(args: TrainArgs) {
+  let pat = args.pattern.resolve().unwrap_or_else(|err| err.exit());
   let special_tokens = if let Some(special_tokens_path) = args.special_tokens_path {
     let content = fs::read_to_string(special_tokens_path).expect("Failed to read special tokens file");
     lines_of(&content)
@@ -414,6 +455,7 @@ fn run_train(args: TrainArgs) {
 
   let vocab_name = format!("{}[{}]", args.input_file.file_stem().unwrap().display(), args.char.as_str());
   let params = BpeTrainParams {
+    pat,
     input_path: args.input_file,
     vocab_size: args.vocab_size,
     chunk_options,
@@ -437,6 +479,7 @@ fn run_train(args: TrainArgs) {
 }
 
 fn run_encode(args: EncodeArgs) {
+  let pat = args.pattern.resolve().unwrap_or_else(|err| err.exit());
   let file_stem = args.input_file
     .file_stem()
     .expect("Failed to get file stem")
@@ -460,6 +503,7 @@ fn run_encode(args: EncodeArgs) {
   };
 
   let params = BpeEncoderParams {
+    pat,
     input_path: args.input_file,
     vocab_path: vocab_file,
     merges_path: merges_file,
@@ -504,7 +548,29 @@ fn run_encode(args: EncodeArgs) {
 #[hotpath::main(percentiles = [99])]
 fn main() {
   let cli = Cli::parse();
-  let verbose = cli.verbose + cli.command.verbose();
+  let (input, subcommand_verbose) = match &cli.command {
+    Commands::Patterns { filter, experimental } => {
+      let query = filter.as_deref().unwrap_or_default().to_ascii_lowercase();
+      let patterns: BTreeMap<_, _> = PatternMapping::iter(*experimental).collect();
+      for (name, mapping) in patterns {
+        if name.to_ascii_lowercase().contains(&query) {
+          let family = mapping.family;
+          if *experimental {
+            let status = if mapping.experimental { "experimental" } else { "verified" };
+            println!("{name}\t{family}\t{status}");
+          } else {
+            println!("{name}\t{family}");
+          }
+        }
+      }
+      return;
+    }
+    Commands::Train(args) => (&args.input_file, args.verbose),
+    Commands::Encode(args) => (&args.input_file, args.verbose),
+    #[cfg(feature = "plot")]
+    Commands::Plot(args) => (&args.input_file, args.verbose),
+  };
+  let verbose = cli.verbose + subcommand_verbose;
   match verbose {
     0 => tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).init(),
     1 => tracing_subscriber::fmt().with_max_level(tracing::Level::DEBUG).init(),
@@ -512,7 +578,7 @@ fn main() {
   }
   let metrics_dir = PathBuf::from("out/reports/metrics");
   fs::create_dir_all(&metrics_dir).expect("Failed to create metrics directory");
-  let name = cli.command.input_file().file_name()
+  let name = input.file_name()
     .and_then(|n| n.to_str())
     .unwrap_or("noname")
     .to_string();
@@ -534,6 +600,7 @@ fn main() {
   });
   debug!("Verbosity level: {}", verbose);
   match cli.command {
+    Commands::Patterns { .. } => unreachable!("pattern listing runs without metrics"),
     Commands::Train(train_args) => {
       _metrics::init_metrics().expect("Failed to initialize metrics recorder");
       run_train(train_args);

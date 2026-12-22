@@ -60,9 +60,9 @@ suite's `--unicode-bigrams` option.
 It is the raw-file path; Python `Source.scan()`, Parquet/SQL decoding, and
 Python-to-Rust prefetch require a separate source benchmark.
 
-For scan-only comparisons of the GPT-2/r50k, cl100k, o200k, and a fixed
-representative unknown pattern against direct `fancy-regex` matching on the
-checked-in English and Chinese fixtures, run:
+To compare every family in `ffbpe_pat::Pattern::ALL` and a fixed custom
+pattern against direct `fancy-regex` matching on the checked-in English
+and Chinese fixtures, run
 
 ```bash
 cargo bench --bench bpe -- pretokenizer/scan

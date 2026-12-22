@@ -1,9 +1,9 @@
 use super::{
-  ascii,
+  Pattern, ascii,
   common::{
-    CaseClass, ClassTable, case_class, case_insensitive_contraction_end, char_at, is_letter,
-    is_number, is_other, is_whitespace, next_boundary, scan_limited_numbers, scan_while,
-    scan_whitespace_with_newlines,
+    CaseClass, ClassTable, case_insensitive_contraction_end, char_at, is_han, is_letter, is_mark,
+    is_number, is_other, is_whitespace, next_boundary, right_group_end, scan_limited_numbers,
+    scan_while, scan_whitespace_with_newlines,
   },
 };
 
@@ -31,16 +31,75 @@ pub(super) const PATTERN: &str = concat!(
   r"\s+",
 );
 
+macro_rules! tekken_pattern {
+  ($number:literal) => {
+    concat!(
+      r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|",
+      r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|",
+      $number,
+      r"| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+    )
+  };
+}
+
+pub(super) const TEKKEN_PATTERN: &str = tekken_pattern!(r"\p{N}");
+// Mistral Large 4 and NemoChonk use Tekken v15's right-aligned triples.
+pub(super) const TEKKEN_V15_PATTERN: &str =
+  tekken_pattern!(r"\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}");
+
+pub(super) const KIMI_K2_PATTERN: &str = concat!(
+  r"[\p{Han}]+|",
+  r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]*[\p{Ll}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|",
+  r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]+[\p{Ll}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|",
+  r"\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+);
+
 pub(super) fn pretoken_end(text: &str, start: usize) -> usize {
-  if let Some(end) = word_end(text, start) {
-    return end;
+  scan(Pattern::O200k, text, start)
+}
+
+pub(super) fn tekken_end(text: &str, start: usize) -> usize {
+  scan(Pattern::Tekken, text, start)
+}
+
+pub(super) fn tekken_v15_end(text: &str, start: usize) -> usize {
+  scan(Pattern::TekkenV15, text, start)
+}
+
+pub(super) fn kimi_k2_end(text: &str, start: usize) -> usize {
+  scan(Pattern::KimiK2, text, start)
+}
+
+#[inline(always)]
+fn scan(pattern: Pattern, text: &str, start: usize) -> usize {
+  let kimi = pattern == Pattern::KimiK2;
+  let first = char_at(text, start);
+  // Han takes priority only at the start of a match. A Han number or
+  // symbol can still continue an earlier numeric or punctuation match.
+  if kimi && is_han(first) {
+    return scan_while(text, start + first.len_utf8(), is_han);
+  }
+  let word = if kimi {
+    word_end::<true>(text, start, first)
+  } else {
+    word_end::<false>(text, start, first)
+  };
+  if let Some(end) = word {
+    return if matches!(pattern, Pattern::Tekken | Pattern::TekkenV15) {
+      end
+    } else {
+      with_optional_contraction(text, end)
+    };
   }
 
-  let first = char_at(text, start);
   if is_number(first) {
-    return scan_limited_numbers(text, start);
+    return match pattern {
+      Pattern::Tekken => start + first.len_utf8(),
+      Pattern::TekkenV15 => right_group_end(text, start, is_number),
+      _ => scan_limited_numbers(text, start),
+    };
   }
-  if let Some(end) = punctuation_end(text, start) {
+  if let Some(end) = punctuation_end(text, start, !kimi) {
     return end;
   }
   if is_whitespace(first) {
@@ -49,24 +108,23 @@ pub(super) fn pretoken_end(text: &str, start: usize) -> usize {
   next_boundary(text, start)
 }
 
-fn word_end(text: &str, start: usize) -> Option<usize> {
-  let first = char_at(text, start);
+fn word_end<const KIMI: bool>(text: &str, start: usize, first: char) -> Option<usize> {
   if !matches!(first, '\r' | '\n') && !is_letter(first) && !is_number(first) {
     let word_start = start + first.len_utf8();
     // Marks can be the optional prefix OR a word member. Branch one without
     // a prefix wins over branch two with one: "\u{301}ABC" -> mark | ABC.
-    let prefix_is_mark = !first.is_ascii() && case_class(first) == CaseClass::Shared;
-    if let Some(word) = scan_case_word(text, word_start)
+    let prefix_is_mark = is_mark(first);
+    if let Some(word) = scan_case_word::<KIMI>(text, word_start)
       && (word.branch_one || !prefix_is_mark)
     {
-      return Some(with_optional_contraction(text, word.end));
+      return Some(word.end);
     }
-    return prefix_is_mark.then(|| with_optional_contraction(text, word_start));
+    return prefix_is_mark.then_some(word_start);
   }
-  scan_case_word(text, start).map(|word| with_optional_contraction(text, word.end))
+  scan_case_word::<KIMI>(text, start).map(|word| word.end)
 }
 
-fn scan_case_word(text: &str, start: usize) -> Option<WordEnd> {
+fn scan_case_word<const KIMI: bool>(text: &str, start: usize) -> Option<WordEnd> {
   let bytes = text.as_bytes();
   let mut classes = None;
   let mut pos = start;
@@ -86,7 +144,7 @@ fn scan_case_word(text: &str, start: usize) -> Option<WordEnd> {
       break;
     } else {
       let classes = *classes.get_or_insert_with(ClassTable::get);
-      let (class, width) = classes.case_class_at(text, pos);
+      let (class, width) = classes.case_class_at::<KIMI>(text, pos);
       match class {
         CaseClass::Upper if lower_phase => break,
         CaseClass::Upper => {}
@@ -125,7 +183,7 @@ fn with_optional_contraction(text: &str, end: usize) -> usize {
   }
 }
 
-fn punctuation_end(text: &str, start: usize) -> Option<usize> {
+fn punctuation_end(text: &str, start: usize, slash_tail: bool) -> Option<usize> {
   let word_start = if text.as_bytes()[start] == b' ' {
     start + 1
   } else {
@@ -136,6 +194,6 @@ fn punctuation_end(text: &str, start: usize) -> Option<usize> {
   }
   let punctuation_end = scan_while(text, word_start, is_other);
   Some(scan_while(text, punctuation_end, |ch| {
-    matches!(ch, '\r' | '\n' | '/')
+    matches!(ch, '\r' | '\n') || (slash_tail && ch == '/')
   }))
 }

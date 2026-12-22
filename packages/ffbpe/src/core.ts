@@ -5,6 +5,7 @@ import type {
   FileFormat,
   HotPairWindowStats,
   ModelConfig,
+  PatternOptions,
   PretrainedFiles,
   PreTokenSpan,
   PreTokenizerOptions,
@@ -53,6 +54,16 @@ function runtime(): Runtime {
     )
   }
   return active_runtime
+}
+
+/** Look up a pretokenization regex by pattern or model name after `FFBPE.init()`. */
+export function patStr(name: string, options: PatternOptions = {}): string {
+  return wasm().patStr(name, options.experimental === true)
+}
+
+/** List accepted model names and their canonical PAT families after initialization. */
+export function listPatterns(options: PatternOptions = {}): Record<string, string> {
+  return wasm().listPatterns(options.experimental === true)
 }
 
 function preTokenizerOptions(options: PreTokenizerOptions): object {

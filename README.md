@@ -20,6 +20,9 @@ training, encoding, and streaming primitives.
 
 ## Why FFBPE
 
+- **Choose [model pretokenization rules](#model-pretokenization-patterns).**
+  Use Qwen 4, GLM-5.3, Kimi K3.1 Pro, DeepSeek V4.1 Flash, Mistral Large 4
+  or another verified split rule for training and encoding.
 - **Shape Unicode-heavy inventories before training.** A two-pass Unicode-bigram
   pipeline retains frequent adjacent pairs and splits unproductive boundaries,
   reducing the nearly unique word inventories common in CJK corpora.
@@ -347,27 +350,74 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The same program is available as `examples/quickstart.rs` and compiled in CI.
 
-Known GPT-2, r50k, cl100k, and o200k PAT expressions are implemented by the
-workspace's [`ffbpe-pat`](crates/ffbpe-pat) crate. It can also be used directly
-when an application needs only zero-copy pretoken ranges or borrowed tokens;
-arbitrary patterns continue through FFBPE's regex fallback.
+## Model pretokenization patterns
+
+The pretokenization pattern (PAT) sets the boundaries that BPE cannot merge
+across. On mixed Chinese and English text, models differ on where a word
+ends and how to group digits.
+
+| Model | Example lookup | Pretokens for `中文abc1234` |
+| --- | --- | --- |
+| Qwen 4 | `qwen4` | `中文abc`, `1`, `2`, `3`, `4` |
+| GLM-5.3 | `glm-5.3` | `中文abc`, `123`, `4` |
+| Grok 2 | `grok-2` | `中文abc`, `1`, `2`, `3`, `4` |
+| Kimi K3.1 Pro | `kimi-k3.1-pro` | `中文`, `abc`, `123`, `4` |
+| DeepSeek V4.1 Flash | `deepseek-v4.1-flash-1214` | `中文`, `abc`, `123`, `4` |
+| ERNIE 5.5 Flash Preview | `ernie-5.5-flash-preview` | `中文`, `abc`, `1`, `234` |
+| Mistral Large 4 | `mistral-large-4` | `中文abc`, `1`, `234` |
+| Cohere Command A+ | `command-a-plus` | `中文abc`, `1`, `234` |
+
+The last two models differ when letters follow the digits. Mistral splits
+`1234a` into `1`, `234`, `a`. Command A+ splits it into `123`, `4`, `a`.
+
+```python
+from ffbpe import PreTokenizer, list_patterns, pat_str
+
+assert list_patterns()["Qwen/Qwen4-35B-A3B"] == "qwen3.5"
+pre = PreTokenizer([], pat_str=pat_str("qwen4"))
+assert pre.get_words("中文abc1234") == {"中文abc": 1, "1": 1, "2": 1, "3": 1, "4": 1}
+```
+
+Use `ffbpe::pretokenizer::{list_patterns, pat_str}` in Rust or `listPatterns()`
+and `patStr("qwen4")` in JavaScript after `await FFBPE.init()`. Custom regexes
+still work. The [model guide](crates/ffbpe-pat/README.md#choosing-a-pattern)
+links the original tokenizer files, describes the 16 verified rules and
+lists releases without a verified PAT. A PAT selects only the split rules.
+Apply model-specific normalization first. Special tokens, vocabulary and
+merge ranks are separate.
+
+**Experimental mappings are opt-in.** `pat_str("gpt-6.3-astra", experimental=True)`
+uses `o200k` as an estimate. `pat_str("claude-opus-5-5", experimental=True)`
+groups characters using a reconstruction of one stage of Claude's tokenizer.
+Use these rules to experiment with BPE boundaries. Provider counts and token
+IDs can differ. The [experimental mapping notes](crates/ffbpe-pat/README.md#experimental-model-mappings)
+describe the assumptions. The older `claude-legacy` split is verified and
+requires NFKC-normalized text.
 
 The non-default `simd` feature enables 64-byte boundary masks for ASCII-led
-GPT-2, r50k, cl100k, and o200k inputs. It uses NEON on AArch64 and selects AVX2
-at runtime on x86_64. The portable scanner remains the fallback for short
-inputs, inputs whose first window contains Unicode, x86_64 CPUs without AVX2,
-and other architectures.
+inputs across ten rules. It uses NEON on AArch64 and selects AVX2 at
+runtime on x86_64. The other six rules, short inputs, inputs with a non-ASCII first
+window and machines without a supported backend use the portable scanner.
 
 ## CLI
 
 The Rust CLI is feature-gated:
 
 ```bash
+cargo run --release --features cli -- patterns qwen
+cargo run --release --features cli -- patterns claude --experimental
 cargo run --release --features cli -- train \
+  --pat qwen4 \
   --vocab-size 10000 \
   --out out/models \
   corpus.txt
 ```
+
+Pass the same `--pat qwen4` to `encode`. The CLI's vocabulary and merges files
+do not store the PAT. Both commands default to `gpt2`. The GPT-2 BPE
+specification shown in the log controls the file format independently of the PAT.
+For an estimated mapping, pass `--experimental` alongside `--pat` on both
+commands. The CLI warns when it uses an estimate.
 
 Run `cargo run --features cli -- train --help` for chunking, boundary, character-unit,
 special-token, and output-format options.

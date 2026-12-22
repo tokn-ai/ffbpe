@@ -22,7 +22,7 @@ use crate::{
       throughput_mib,
     },
   },
-  pretokenizer_patterns::{DATASETS, PATTERNS},
+  pretokenizer_patterns::{DATASETS, patterns},
 };
 
 pub const CONTRACT: &str = "unitoken_pretokenizer_scan_regression_v1";
@@ -109,7 +109,7 @@ pub fn run(args: Args) -> Result<(), String> {
   let mut samples = Vec::new();
   let mut failures = Vec::new();
 
-  for (pattern_name, pattern) in PATTERNS {
+  for (pattern_name, pattern) in patterns() {
     let pretokenizer = PreTokenizer::try_new(&[], None, Some(pattern))
       .map_err(|error| format!("cannot configure {pattern_name}: {error}"))?;
     let reference = Regex::new(pattern)
@@ -380,7 +380,7 @@ fn print_summary(path: &Path, report: &ScanReport) {
     report.build.simd_feature_enabled,
     report.build.available_simd_backend,
   );
-  for (pattern_name, _) in PATTERNS {
+  for (pattern_name, _) in patterns() {
     for (dataset_name, _) in DATASETS {
       let matching = report.samples.iter().filter(|sample| {
         sample.request.pattern_name == pattern_name

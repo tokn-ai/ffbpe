@@ -21,6 +21,8 @@ const {
   FFBPE,
   PreTokenizer,
   WordCounter,
+  listPatterns,
+  patStr,
   trainBpe,
 } = await import("../dist/browser.js")
 
@@ -29,6 +31,14 @@ await FFBPE.init()
 test("browser initialization is idempotent", async () => {
   await FFBPE.init()
   assert.deepEqual(new PreTokenizer([]).getWords("browser"), { browser: 1 })
+})
+
+test("browser model aliases use the same pretokenization regex as the encoding", () => {
+  assert.equal(patStr("gpt-5.6-sol"), patStr("o200k_base"))
+  assert.equal(listPatterns()["Qwen/Qwen4-35B-A3B"], "qwen3.5")
+  assert.throws(() => patStr("claude-haiku-5-5"), /experimental/)
+  assert.equal(listPatterns({ experimental: true })["claude-haiku-5-5"], "claude-runs")
+  assert.equal(patStr("gpt-6.3-astra", { experimental: true }), patStr("o200k"))
 })
 
 test("browser file helpers accept Blob inputs", async () => {
