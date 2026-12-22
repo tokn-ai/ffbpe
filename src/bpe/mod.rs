@@ -462,16 +462,17 @@ impl CharSplit for Character {
       if excluded_token_ids.contains(idx) {
         continue;
       }
-      let mut chars = token.iter().filter_map(|unit| match unit {
-        Character::Unicode(ch) => Some(*ch),
-        Character::Byte(_) => None,
-      });
-      let Some(mut left) = chars.next() else {
-        continue;
-      };
-      for right in chars {
-        bigrams.insert(Bigram::new(left, right));
-        left = right;
+      for pair in token.windows(2) {
+        match pair {
+          [Self::Unicode(left), Self::Unicode(right)] => {
+            bigrams.insert(Bigram::new(*left, *right));
+          }
+          // A UTF-8 continuation byte is always inside a scalar. An imported
+          // byte fragment spanning a scalar boundary can hide a merge from
+          // the character index, so leave the pretoken intact in that case.
+          [Self::Byte(_), Self::Byte(0x80..=0xbf)] => {}
+          _ => return VocabBigramIndex::disabled(),
+        }
       }
     }
     VocabBigramIndex::unicode(bigrams)
@@ -515,4 +516,47 @@ fn _try_combine(word: &[u8]) -> Vec<Character> {
     chars.extend(convert_str(&c));
   }
   chars
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::traits::Encode;
+
+  fn unicode_fallback_encoder(left: u8, right: u8, split: bool) -> BpeEncoder<Character> {
+    let mut vocab = "你好".bytes()
+      .map(|byte| (Idx::from(byte), byte.to_word()))
+      .collect::<BTreeMap<_, _>>();
+    vocab.insert(256, Character::from_vec_u8(&[left, right]));
+    BpeEncoder::new_with_pat_and_vocab_bigrams(
+      vocab,
+      vec![((Idx::from(left), Idx::from(right)), 256)],
+      vec![],
+      Some(ffbpe_pat::QWEN35_PATTERN),
+      split,
+    ).unwrap()
+  }
+
+  #[test]
+  fn unicode_vocab_bigrams_preserve_cross_scalar_byte_merges() {
+    // 你 ends in A0 and 好 starts with E5. Imported models can merge those bytes.
+    let enabled = unicode_fallback_encoder(0xa0, 0xe5, true);
+    let disabled = unicode_fallback_encoder(0xa0, 0xe5, false);
+    let expected = disabled.encode_string("你好").unwrap();
+    assert_eq!(expected, [0xe4, 0xbd, 256, 0xa5, 0xbd]);
+    assert_eq!(enabled.encode_string("你好").unwrap(), expected);
+  }
+
+  #[test]
+  fn unicode_vocab_bigrams_remain_enabled_for_single_scalar_fallback() {
+    // A prefix or a suffix of 你 can be learned by the BBPE fallback trainer.
+    for (left, right) in [(0xe4, 0xbd), (0xbd, 0xa0)] {
+      let encoder = unicode_fallback_encoder(left, right, true);
+      assert_eq!(encoder.pre_tokenizer.get_words("你好").unwrap(), BTreeMap::from([
+        ("你", 1),
+        ("好", 1),
+      ]));
+      assert_eq!(encoder.encode_string("你好").unwrap(), encoder.encode_word("你好").unwrap().as_ref());
+    }
+  }
 }
