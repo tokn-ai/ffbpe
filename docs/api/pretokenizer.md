@@ -30,6 +30,26 @@ are separate from the pattern.
 For Gemma 4, the split stage acts on text whose literal spaces have already
 been replaced by `▁`. Pass normalized input to reproduce those boundaries.
 
+### Chunking UTF-8 files
+
+With `boundary="auto"`, file counting and encoding prefer a configured
+end-of-text special token. Otherwise built-in PATs use safe breaks. For
+example, Gemma can span a newline and can restart after a literal space.
+The other built-in patterns can attach a space to the following word.
+
+`chunk_size` is a hint. A long unbroken span or a custom regex with no safe
+document marker can require one chunk for the entire file. This can increase
+memory use and reduce parallelism. For independent records, use a source
+iterator to make the record boundaries explicit.
+
+Explicit `line` and `utf8` modes can divide a PAT word or special token.
+Use `eot` only when each occurrence of the configured marker starts a new
+document.
+
+The training CLI writes automatic word inventories to
+`_words.<family>.auto.json` and keeps explicit boundary modes in separate
+files. It ignores older caches that could contain cuts inside a PAT word.
+
 ### Verified and experimental names
 
 The legacy Claude rule accepts `claude-legacy` after you normalize the

@@ -237,11 +237,20 @@ fn _pretokenize(
   words_dir: &Path, input: &Path, options: ChunkOptions,
   special_tokens: &[String], pat: PatternMapping,
 ) -> BTreeMap<String, i64> {
-  // Preserve the original default cache. Aliases of a PAT share one inventory.
-  let output = match pat.family {
-    "gpt2" => words_dir.join("_words.json"),
-    family => words_dir.join(format!("_words.{family}.json")),
+  // Old inventories can contain cuts inside a PAT word. Keep automatic
+  // inventories separate from those and from intentionally forced cuts.
+  let boundary = match options.boundary {
+    BoundaryMode::Auto => "auto",
+    BoundaryMode::Eot => "eot",
+    BoundaryMode::Line => "line",
+    BoundaryMode::Utf8 => "utf8",
   };
+  let hint = match (options.boundary, options.hint) {
+    (BoundaryMode::Auto, _) => String::new(),
+    (_, ChunkHint::Count(n)) => format!(".chunks-{n}"),
+    (_, ChunkHint::Size(n)) => format!(".bytes-{n}"),
+  };
+  let output = words_dir.join(format!("_words.{}.{boundary}{hint}.json", pat.family));
   if output.exists() {
     info!("pretokenize file already exists, loading from {}", output.display());
     let buffered = BufReader::new(fs::File::open(output).expect("open _words file"));

@@ -1,4 +1,4 @@
-import type { BpeEncoderOptions, FileFormat, ModelConfig, Unit } from "./types.js"
+import type { FileFormat, ModelConfig, Unit } from "./types.js"
 
 export function resolveFormat(unit: Unit, format?: FileFormat | null): FileFormat {
   const resolved_format = format ?? (unit === "unicode" ? "unitoken" : "gpt2")
@@ -44,6 +44,13 @@ export function validateModelConfig(value: unknown): ModelConfig {
     throw new Error("Invalid FFBPE model config field 'unicode_bigrams'")
   }
   if (
+    config.unicode_bigram_ranges !== undefined
+    && config.unicode_bigram_ranges !== 1
+    && config.unicode_bigram_ranges !== 2
+  ) {
+    throw new Error("Invalid FFBPE model config field 'unicode_bigram_ranges'")
+  }
+  if (
     config.unicode_bigram_mixed_boundary !== "keep"
     && config.unicode_bigram_mixed_boundary !== "split"
   ) {
@@ -61,20 +68,9 @@ export function validateModelConfig(value: unknown): ModelConfig {
     special_tokens: [...config.special_tokens],
     pat_str: config.pat_str ?? null,
     unicode_bigrams: config.unicode_bigrams === undefined ? null : config.unicode_bigrams,
+    unicode_bigram_ranges: config.unicode_bigram_ranges ?? 1,
     unicode_bigram_mixed_boundary: config.unicode_bigram_mixed_boundary,
     split_on_vocab_bigrams: config.split_on_vocab_bigrams ?? true,
-  }
-}
-
-export function modelOptions(config: ModelConfig): BpeEncoderOptions {
-  return {
-    unit: config.unit,
-    format: config.format,
-    special_tokens: config.special_tokens,
-    pat_str: config.pat_str,
-    unicode_bigrams: config.unicode_bigrams,
-    unicode_bigram_mixed_boundary: config.unicode_bigram_mixed_boundary,
-    split_on_vocab_bigrams: config.split_on_vocab_bigrams,
   }
 }
 

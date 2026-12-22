@@ -839,7 +839,8 @@ where
 
   /// Encode a file into token ids.
   ///
-  /// The file is split into `num_chunks` aligned on the pre-tokenizer's EOT marker.
+  /// The pre-tokenizer chooses up to `num_chunks` independent segments, preferring
+  /// document boundaries over safe breaks within ordinary text.
   pub fn encode_file_impl<P: AsRef<Path>>(
     &self, path: P, num_chunks: usize,
   ) -> MyResult<Vec<Idx>> {

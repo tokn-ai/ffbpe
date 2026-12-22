@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from os import PathLike
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from ._lib import BpeEncoderBase
 from ._serialization import read_model_config
 from .trainer import FileFormat, Unit, _resolve_format, _validate_unit
@@ -81,6 +81,7 @@ class BpeEncoder:
     unicode_bigrams: Sequence[str] | None = None,
     unicode_bigram_mixed_boundary: str = "keep",
     split_on_vocab_bigrams: bool = True,
+    unicode_bigram_ranges: Literal[1, 2] = 2,
   ) -> "BpeEncoder":
     """Load an encoder from vocab/merge files.
 
@@ -110,6 +111,9 @@ class BpeEncoder:
     split_on_vocab_bigrams:
         Whether encoding may partition PAT words using model-vocabulary bigrams.
         Disable it for byte models when benchmarking shows no benefit.
+    unicode_bigram_ranges:
+        Use 1 for raw model files trained with the original Unicode bigram
+        ranges. Self-describing models restore this setting automatically.
     """
     resolved_format = _resolve_format(unit, format)
     if name is not None:
@@ -122,6 +126,8 @@ class BpeEncoder:
         merges_file = Path(input_dir) / merges_file
       if vocab_file is not None:
         vocab_file = Path(input_dir) / vocab_file
+    if type(unicode_bigram_ranges) is not int or unicode_bigram_ranges not in (1, 2):
+      raise ValueError("unicode_bigram_ranges must be 1 or 2")
     return cls._from_encoder(
       unit,
       BpeEncoderBase(
@@ -136,6 +142,7 @@ class BpeEncoder:
         unicode_bigrams=unicode_bigrams,
         unicode_bigram_mixed_boundary=unicode_bigram_mixed_boundary,
         split_on_vocab_bigrams=split_on_vocab_bigrams,
+        legacy_unicode_bigram_ranges=unicode_bigram_ranges == 1,
       ),
     )
 
@@ -154,6 +161,7 @@ class BpeEncoder:
       unicode_bigrams=config["unicode_bigrams"],
       unicode_bigram_mixed_boundary=config["unicode_bigram_mixed_boundary"],
       split_on_vocab_bigrams=config["split_on_vocab_bigrams"],
+      unicode_bigram_ranges=config.get("unicode_bigram_ranges", 1),
     )
 
   def encode_word(self, /, word: str) -> list[int]:
@@ -180,8 +188,8 @@ class BpeEncoder:
     path:
         Path to a UTF-8 text file.
     num_chunks:
-        Number of chunks to split the file into. Chunk boundaries are aligned on
-        the end-of-text token.
+        Maximum number of independent chunks. The encoder prefers configured
+        end-of-text markers and keeps spans together when no safe cut exists.
     """
     return self._encoder.encode_file(path, num_chunks)
 

@@ -23,6 +23,12 @@ Node resolves a string passed to `fromPretrained` as a directory containing
 accept filesystem paths or `file:` URLs. `BpeModel.savePretrained` writes a
 model directory.
 
+`fromPretrained` restores the original Unicode bigram ranges for older
+models. When loading vocabulary and merge files directly with `load` or
+`fromSerialized`, pass `unicode_bigram_ranges: 1` alongside the retained
+bigrams for models trained before CJK Extensions H, I and J were included.
+New models use range version 2.
+
 ## Browser
 
 ```ts

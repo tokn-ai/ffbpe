@@ -1016,6 +1016,7 @@ fn new_bpe<C: Clone>(
   unicode_bigrams: Option<Vec<String>>,
   unicode_bigram_mixed_boundary: &str,
   split_on_vocab_bigrams: bool,
+  legacy_unicode_bigram_ranges: bool,
   spec: &dyn Spec<C, Idx>,
 ) -> MyResult<BpeEncoderBase>
 where
@@ -1039,11 +1040,14 @@ where
   builder = builder.set_special_tokens(special_tokens);
   builder = builder.set_pat_str(pat_str);
   builder = builder.set_split_on_vocab_bigrams(split_on_vocab_bigrams);
-  let bpe = configure_encoder(
+  let mut bpe = configure_encoder(
     builder.build(spec)?,
     unicode_bigrams.as_deref(),
     unicode_bigram_mixed_boundary,
   )?;
+  if legacy_unicode_bigram_ranges {
+    bpe.pre_tokenizer = bpe.pre_tokenizer.with_legacy_unicode_bigram_ranges();
+  }
   Ok(BpeEncoderBase(Arc::new(bpe)))
 }
 
@@ -1070,7 +1074,7 @@ where
 #[pymethods]
 impl BpeEncoderBase {
   #[new]
-  #[pyo3(signature = (format, unit, vocab, merges, vocab_file, merges_file, special_tokens, pat_str=None, unicode_bigrams=None, unicode_bigram_mixed_boundary="keep", split_on_vocab_bigrams=true))]
+  #[pyo3(signature = (format, unit, vocab, merges, vocab_file, merges_file, special_tokens, pat_str=None, unicode_bigrams=None, unicode_bigram_mixed_boundary="keep", split_on_vocab_bigrams=true, legacy_unicode_bigram_ranges=false))]
   /// Create a Python BPE encoder.
   ///
   /// The encoder can be created from in-memory `vocab`/`merges` or from file paths.
@@ -1088,12 +1092,13 @@ impl BpeEncoderBase {
     unicode_bigrams: Option<Vec<String>>,
     unicode_bigram_mixed_boundary: &str,
     split_on_vocab_bigrams: bool,
+    legacy_unicode_bigram_ranges: bool,
   ) -> PyResult<Self> {
     py.detach(||
       match (format, unit) {
-        ("gpt2", "byte") => new_bpe::<u8>(vocab, merges, vocab_file, merges_file, special_tokens, pat_str, unicode_bigrams, unicode_bigram_mixed_boundary, split_on_vocab_bigrams, &Gpt2Spec),
-        ("unitoken", "byte") => new_bpe::<u8>(vocab, merges, vocab_file, merges_file, special_tokens, pat_str, unicode_bigrams, unicode_bigram_mixed_boundary, split_on_vocab_bigrams, &UnitokenSpec),
-        ("unitoken", "unicode") => new_bpe::<Character>(vocab, merges, vocab_file, merges_file, special_tokens, pat_str, unicode_bigrams, unicode_bigram_mixed_boundary, split_on_vocab_bigrams, &UnitokenSpec),
+        ("gpt2", "byte") => new_bpe::<u8>(vocab, merges, vocab_file, merges_file, special_tokens, pat_str, unicode_bigrams, unicode_bigram_mixed_boundary, split_on_vocab_bigrams, legacy_unicode_bigram_ranges, &Gpt2Spec),
+        ("unitoken", "byte") => new_bpe::<u8>(vocab, merges, vocab_file, merges_file, special_tokens, pat_str, unicode_bigrams, unicode_bigram_mixed_boundary, split_on_vocab_bigrams, legacy_unicode_bigram_ranges, &UnitokenSpec),
+        ("unitoken", "unicode") => new_bpe::<Character>(vocab, merges, vocab_file, merges_file, special_tokens, pat_str, unicode_bigrams, unicode_bigram_mixed_boundary, split_on_vocab_bigrams, legacy_unicode_bigram_ranges, &UnitokenSpec),
         _ => Err(MyError::SpecError(format!("format {format} is not compatible with unit {unit}"))),
       }
     ).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))

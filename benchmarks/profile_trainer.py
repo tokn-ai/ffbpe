@@ -20,6 +20,7 @@ from common import benchmark_metadata
 from common import bucket_steps
 from common import duration_summary
 from common import resolve_report_path
+from common import timed_steps
 from common import write_report
 
 
@@ -52,13 +53,7 @@ def train(words: Sequence[tuple[str, int]], vocab_size: int, bucket_size: int) -
   trainer.init_training()
   init_training_s = time.perf_counter() - started
 
-  step_times = []
-  while trainer.vocab_size < vocab_size:
-    started = time.perf_counter()
-    next_vocab_size = trainer.step()
-    step_times.append(time.perf_counter() - started)
-    if next_vocab_size is None:
-      break
+  step_times = list(timed_steps(trainer, vocab_size))
 
   train_s = add_words_s + init_training_s + sum(step_times)
   return {

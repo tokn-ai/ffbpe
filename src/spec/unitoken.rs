@@ -62,24 +62,21 @@ where
     let mut input = String::new();
     reader.read_to_string(&mut input)?;
     for (i, line) in input.lines().enumerate() {
-      if line.trim().is_empty() {
+      // Older files can contain literal non-ASCII whitespace in either token.
+      // Only ASCII whitespace separates fields, even on whitespace-only lines.
+      if line.trim_ascii().is_empty() {
         continue;
       }
-      let mut main = line;
-      let mut freq = 0;
-      if line.contains(" => ") {
-        let split = line.rsplitn(2, " => ").collect::<Vec<_>>();
-        main = split.last().unwrap();
-        if split.len() > 1 {
-          freq = split[0].trim().parse().unwrap_or_default();
-        }
-      }
-      let parts = main.trim().split_whitespace().collect::<Vec<_>>();
-      if parts.len() != 2 {
-        return Err(MyError::MergeTxt("main parts is not 2", i))
-      }
-      let a = self.word_parse(parts[0])?;
-      let b = self.word_parse(parts[1])?;
+      let (main, freq) = match line.rsplit_once(" => ") {
+        Some((main, freq)) => (main, freq.trim_ascii().parse().unwrap_or_default()),
+        None => (line, 0),
+      };
+      let mut fields = main.split_ascii_whitespace();
+      let (Some(left), Some(right), None) = (fields.next(), fields.next(), fields.next()) else {
+        return Err(MyError::MergeTxt("expected two merge operands", i));
+      };
+      let a = self.word_parse(left)?;
+      let b = self.word_parse(right)?;
       let mut merge = Merge::new((a.clone(), b.clone()), (a, b));
       merge.data.freq = freq;
       result.push(merge);
@@ -145,7 +142,7 @@ impl WordDisplay<u8> for UnitokenSpec {
 }
 
 fn _should_escape(c: char) -> bool {
-  c < '!' || c == '\x7f' // 33..=126
+  c.is_ascii_control() || c.is_whitespace()
 }
 
 fn _display_char(ch: &Character) -> String {
@@ -207,6 +204,40 @@ fn _parse_str(s: &str) -> MyResult<Vec<Character>> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::bpe::{Idx, utils::ToWord};
+
+  #[test]
+  fn legacy_merges_preserve_unicode_whitespace_in_both_operands() {
+    let input = "\u{a0} \u{2003}\r\n你\u{2028} \u{3000}好 => 7\n";
+    let merges = <UnitokenSpec as Spec<Character, Idx>>::decode_merges_raw(
+      &UnitokenSpec,
+      &mut input.as_bytes(),
+    ).unwrap();
+    assert_eq!(merges.len(), 2);
+    assert_eq!(merges[0].content, ("\u{a0}".to_word(), "\u{2003}".to_word()));
+    assert_eq!(merges[0].data.freq, 0);
+    assert_eq!(merges[1].content, ("你\u{2028}".to_word(), "\u{3000}好".to_word()));
+    assert_eq!(merges[1].data.freq, 7);
+  }
+
+  #[test]
+  fn whitespace_merges_round_trip_with_escaped_fields() {
+    let mut merge = Merge::<Character, Idx>::new(
+      (0, 1),
+      ("你\u{a0}".to_word(), "\u{2003}好".to_word()),
+    );
+    merge.data.freq = 42;
+    let mut output = Vec::new();
+    UnitokenSpec.encode_merges(&mut output, &vec![merge.clone()]).unwrap();
+    assert_eq!(std::str::from_utf8(&output).unwrap(), "你{u00a0} {u2003}好 => 42\n");
+    let decoded = <UnitokenSpec as Spec<Character, Idx>>::decode_merges_raw(
+      &UnitokenSpec,
+      &mut output.as_slice(),
+    ).unwrap();
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].content, merge.content);
+    assert_eq!(decoded[0].data.freq, merge.data.freq);
+  }
 
   #[test]
   fn test_display_char() {

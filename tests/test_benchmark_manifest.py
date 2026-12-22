@@ -64,3 +64,24 @@ def test_word_inventory_manifest_rejects_mismatched_words_file(tmp_path: Path) -
 
   with pytest.raises(ValueError, match="does not describe"):
     load_word_inventory_manifest(words_path)
+
+
+@pytest.mark.parametrize("name, cutoff", [("kimi-k2", 3), ("qwen4", 9)])
+def test_bigram_report_uses_one_pattern_for_both_passes(tmp_path: Path, name: str, cutoff: int) -> None:
+  from ffbpe import pat_str
+  from unicode_bigram_split import main
+
+  corpus = tmp_path / "mixed.txt"
+  corpus.write_text("中한 " * 9 + "東京 " * 3, encoding="utf-8")
+  report_path = tmp_path / "report.json"
+  assert main([
+    "--text", str(corpus), "--pattern", name, "--top-k", "1", "--min-freq", "1",
+    "--dataset-name", "mixed", "--vocab-size", "300", "--quiet", "--json", str(report_path),
+  ]) == 0
+  report = json.loads(report_path.read_text(encoding="utf-8"))
+  assert report["source"]["pat_str"] == pat_str(name)
+  assert report["unicode_bigram"]["cutoff_freq"] == cutoff
+  for inventory in ["baseline", "unicode_bigram_split"]:
+    assert report[inventory]["unique_word_bytes"] > 0
+    assert report[inventory]["training"]["estimated_bytes_after_init"] > 0
+    assert report[inventory]["training"]["vocab_size"] < 300

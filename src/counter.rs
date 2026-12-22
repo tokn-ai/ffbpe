@@ -7,10 +7,7 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use crate::{
   MyError, MyResult,
   bpe::Freq,
-  pretokenizer::{
-    PreTokenPiece, PreTokenizer, UnicodeBigramSelection, count_unicode_bigrams,
-    for_each_regular_chunk, is_unicode_bigram_script, select_unicode_bigrams,
-  },
+  pretokenizer::{PreTokenPiece, PreTokenizer, UnicodeBigramSelection, select_unicode_bigrams},
 };
 
 type WordCounts = HashMap<String, Freq, ahash::RandomState>;
@@ -54,22 +51,6 @@ fn merge_counts<K: Eq + Hash>(target: &mut AHashMap<K, Freq>, source: AHashMap<K
     checked_add(target, key, value)?;
   }
   Ok(())
-}
-
-fn count_bigrams_into(
-  pre_tokenizer: &PreTokenizer,
-  text: &str,
-  counts: &mut AHashMap<(char, char), Freq>,
-) -> MyResult<()> {
-  if text.is_empty() {
-    return Ok(());
-  }
-  if pre_tokenizer.re_special_tokens.as_str() == "$^" {
-    return count_unicode_bigrams(text, counts, is_unicode_bigram_script);
-  }
-  for_each_regular_chunk(text, &pre_tokenizer.re_special_tokens, |chunk| {
-    count_unicode_bigrams(chunk, counts, is_unicode_bigram_script)
-  })
 }
 
 fn count_words_borrowed<'a>(
@@ -136,14 +117,14 @@ impl BigramCounter {
   }
 
   pub fn add_text(&mut self, text: &str) -> MyResult<()> {
-    count_bigrams_into(&self.pre_tokenizer, text, &mut self.counts)
+    self.pre_tokenizer.count_bigrams_into(text, &mut self.counts)
   }
 
   pub fn add_batch<S: AsRef<str> + Sync>(&mut self, texts: &[S]) -> MyResult<()> {
     let batch_counts = texts
       .par_iter()
       .try_fold(AHashMap::new, |mut counts, text| {
-        count_bigrams_into(&self.pre_tokenizer, text.as_ref(), &mut counts)?;
+        self.pre_tokenizer.count_bigrams_into(text.as_ref(), &mut counts)?;
         Ok::<_, MyError>(counts)
       })
       .try_reduce(AHashMap::new, |mut left, right| {

@@ -1,6 +1,7 @@
-import { modelOptions, resolveFormat, validateModelConfig } from "./config.js"
+import { resolveFormat, validateModelConfig } from "./config.js"
 import type {
   BpeEncoderOptions,
+  BpeLoadOptions,
   BpeTrainerOptions,
   FileFormat,
   HotPairWindowStats,
@@ -523,6 +524,7 @@ export class BpeModel {
       unicode_bigrams: options.unicode_bigrams === null || options.unicode_bigrams === undefined
         ? null
         : [...options.unicode_bigrams],
+      ...(options.unicode_bigrams != null && { unicode_bigram_ranges: 2 }),
       unicode_bigram_mixed_boundary: options.unicode_bigram_mixed_boundary ?? "keep",
       split_on_vocab_bigrams: options.split_on_vocab_bigrams ?? true,
     }
@@ -562,8 +564,19 @@ export class BpeEncoder {
     ))
   }
 
-  static fromSerialized(vocab: string, merges: string, options: BpeEncoderOptions = {}): BpeEncoder {
-    return BpeEncoder.fromRaw(wasm().WasmBpeEncoder.fromFiles(vocab, merges, encoderOptions(options)))
+  static fromSerialized(
+    vocab: string,
+    merges: string,
+    options: BpeLoadOptions = {},
+  ): BpeEncoder {
+    const { unicode_bigram_ranges = 2 } = options
+    if (unicode_bigram_ranges !== 1 && unicode_bigram_ranges !== 2) {
+      throw new Error("unicode_bigram_ranges must be 1 or 2")
+    }
+    return BpeEncoder.fromRaw(wasm().WasmBpeEncoder.fromFiles(vocab, merges, {
+      ...encoderOptions(options),
+      legacy_unicode_bigram_ranges: unicode_bigram_ranges === 1,
+    }))
   }
 
   static fromTiktoken(
@@ -588,7 +601,7 @@ export class BpeEncoder {
   static async load(
     vocab_file: TextFile,
     merges_file: TextFile,
-    options: BpeEncoderOptions = {},
+    options: BpeLoadOptions = {},
   ): Promise<BpeEncoder> {
     const [vocab, merges] = await Promise.all([
       readTextFile(vocab_file),
@@ -614,7 +627,7 @@ export class BpeEncoder {
       selected_runtime.read_model_file(directory, config.vocab_file),
       selected_runtime.read_model_file(directory, config.merges_file),
     ])
-    return BpeEncoder.fromSerialized(vocab, merges, modelOptions(config))
+    return BpeEncoder.fromSerialized(vocab, merges, config)
   }
 
   get unit(): Unit {
