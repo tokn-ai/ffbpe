@@ -1,0 +1,18 @@
+[package]
+name = "ffbpe-hf-training"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep the reference trainer out of FFBPE's dependency graph.
+[workspace]
+
+[lib]
+name = "ffbpe_hf_training"
+crate-type = ["cdylib"]
+
+[dependencies]
+bitcannon = "0.1"
+pyo3 = { version = "0.27", features = ["abi3-py311"] }
+tk-encode = "0.1"
+tk-train = { version = "0.1", default-features = false, features = ["bpe"] }

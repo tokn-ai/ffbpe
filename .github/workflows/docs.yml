@@ -67,7 +67,7 @@ jobs:
           enable-cache: true
 
       - name: Install documentation dependencies
-        run: uv sync --group docs --no-install-project
+        run: uv sync --only-group docs
 
       - name: Build documentation
         run: uv run --no-sync mkdocs build --strict

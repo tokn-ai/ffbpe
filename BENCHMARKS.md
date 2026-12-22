@@ -71,38 +71,40 @@ uv pip install "tiktoken>=0.12.0"
 
 ## Comparison with Hugging Face tokenizers
 
-For a fixed compressed word inventory:
+Run `uv sync --dev` with a Rust toolchain installed. Tokenizers 1.0
+[removed Python training](https://huggingface.co/docs/tokenizers/main/en/migration).
+The development environment builds a small Python binding to Hugging Face's
+[`tk-train`](https://crates.io/crates/tk-train) and `tk-encode` Rust crates.
+The comparison measures input iteration, GPT-2 splitting, byte mapping and
+vocabulary training through `train_vocab`. Compare timings only with reports
+using the same trainer. The previous Python API also built an inference model.
+
+For the compressed TinyStories word inventory, run
 
 ```bash
-python benchmarks/compare_hf_training.py
+uv run python benchmarks/compare_hf_training.py --dataset-name tinystories-words
 ```
 
-FFBPE receives `(word, frequency)` pairs directly. Hugging Face receives an
-expanded iterator because its Python trainer API does not accept compressed counts.
-This benchmark demonstrates the value of FFBPE's compressed-inventory training
-contract; it is not a pure trainer-algorithm comparison.
+FFBPE receives `(word, frequency)` pairs directly. The comparison feeds
+Hugging Face an expanded iterator of repeated words, so its timing includes
+the cost of expanding and recounting the inventory.
 
-For an end-to-end raw-text comparison:
+For an end-to-end raw-text comparison, run
 
 ```bash
-python benchmarks/compare_hf_training.py \
-  --text /path/to/corpus.txt \
+uv run python benchmarks/compare_hf_training.py \
+  --dataset-name tinystories-raw \
+  --text fixtures/tinystories_sample_5M.txt \
   --chunk-size 1048576 \
-  --boundary line \
+  --boundary auto \
   --repeats 3
 ```
 
 Raw mode reports FFBPE pretokenization and BPE training separately, then compares
-their total with Hugging Face raw training. By default, Hugging Face receives the
-same chunk boundaries. Treat a speed result as comparable only when the report also
-confirms vocabulary parity; a report with `same_vocab: false` is diagnostic, not a
-parity benchmark.
-
-Install the optional dependency with:
-
-```bash
-uv pip install "tokenizers>=0.22.1"
-```
+their total with Hugging Face raw training. Both trainers treat `<|endoftext|>`
+as a document boundary and reserve its ID. By default they receive the same
+chunks. Setting `--hf-chunk-bytes` can cut words or document markers and
+change the learned vocabulary. Compare speeds only when `same_vocab` is true.
 
 ## Reproducible regression suites
 
